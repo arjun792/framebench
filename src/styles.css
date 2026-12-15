@@ -385,7 +385,7 @@ h2 {
   .stage { min-height: 62dvh; }
   .topbar { flex-wrap: wrap; padding-top: max(12px, env(safe-area-inset-top)); }
   .top-actions { margin-left: 0; }
-  .top-actions button, .library button, .controls button { min-height: 44px; }
+  .top-actions button, .library button, .controls button, .file-button { min-height: 44px; }
 }
 
 @media print {

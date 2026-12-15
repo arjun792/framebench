@@ -74,6 +74,36 @@ type FrameStudy = {
 
 const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left'] as const;
 
+function SamplePicker({
+  label,
+  tone,
+  kind,
+  camera = false,
+  onPick,
+}: {
+  label: string;
+  tone: string;
+  kind: 'moulding' | 'frame-photo';
+  camera?: boolean;
+  onPick: (kind: 'moulding' | 'frame-photo', files: File[]) => void;
+}) {
+  return (
+    <label className={`${tone} file-button`}>
+      {label}
+      <input
+        type="file"
+        accept={camera ? 'image/*' : 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp'}
+        capture={camera ? 'environment' : undefined}
+        onChange={(event) => {
+          const files = [...(event.target.files ?? [])];
+          event.target.value = '';
+          if (files.length > 0) onPick(kind, files);
+        }}
+      />
+    </label>
+  );
+}
+
 export function App() {
   const [desk, setDesk] = useState<DeskSettings>(DEFAULT_SETTINGS);
   const [assets, setAssets] = useState<StoredAsset[]>([]);
@@ -1130,46 +1160,13 @@ export function App() {
           <section>
             <h2>Frames</h2>
             <p className="hint">
-              Photograph a corner, or just a glimpse, of a frame. Gemini erases the background first, then that moulding is mitred around the picture. The picture stays on this device. Photograph a whole frame, straight on, and the picture is fitted into the opening.
+              Take a photo or upload a picture of a whole frame, or of a moulding sample. Gemini erases the background first, then that moulding is mitred around the picture. The picture stays on this device. A whole frame, photographed straight on, is fitted around the opening.
             </p>
             <div className="button-row">
-              <label className="primary file-button">
-                Photograph a frame
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={(event) => {
-                    const files = [...(event.target.files ?? [])];
-                    event.target.value = '';
-                    if (files.length > 0) void addFiles('frame-photo', files);
-                  }}
-                />
-              </label>
-              <label className="ghost file-button">
-                Upload frame photo
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-                  onChange={(event) => {
-                    const files = [...(event.target.files ?? [])];
-                    event.target.value = '';
-                    if (files.length > 0) void addFiles('frame-photo', files);
-                  }}
-                />
-              </label>
-              <label className="ghost file-button">
-                Add moulding
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-                  onChange={(event) => {
-                    const files = [...(event.target.files ?? [])];
-                    event.target.value = '';
-                    if (files.length > 0) void addFiles('moulding', files);
-                  }}
-                />
-              </label>
+              <SamplePicker label="Photograph a frame" tone="primary" kind="frame-photo" camera onPick={(picked, files) => void addFiles(picked, files)} />
+              <SamplePicker label="Upload a frame" tone="ghost" kind="frame-photo" onPick={(picked, files) => void addFiles(picked, files)} />
+              <SamplePicker label="Photograph moulding" tone="primary" kind="moulding" camera onPick={(picked, files) => void addFiles(picked, files)} />
+              <SamplePicker label="Upload moulding" tone="ghost" kind="moulding" onPick={(picked, files) => void addFiles(picked, files)} />
             </div>
             <p className="status">{status}</p>
             <div className="tiles">
