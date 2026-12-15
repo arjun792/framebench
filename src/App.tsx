@@ -1,0 +1,1237 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { compose, drawGuide } from './compose';
+import type { StageLayout } from './compose';
+import {
+  StorageFullError,
+  deleteAsset,
+  deleteJob,
+  loadAssets,
+  loadJobs,
+  saveAsset,
+  saveJob,
+  storageIsPersistent,
+} from './db';
+import { applyCorner, aspectMismatch, clampNumber, outsideSize } from './geometry';
+import { downloadName, formatCm, formatInches, formatPair } from './format';
+import { detectOpening, imageErrorMessage, imageFromBytes, imageFromFile, pixelsFromBlob } from './images';
+import {
+  ART_PRESETS,
+  CUSTOM_MOUNT_ID,
+  FRAME_LOOKS,
+  FRAME_WIDTHS,
+  LINER_REVEALS,
+  MAX_IMPORT_BYTES,
+  MAX_JOBS,
+  MAX_LIBRARY,
+  MOUNTS,
+  MOUNT_WIDTHS,
+  NO_FRAME_ID,
+  SAMPLE_FRAME_ID,
+  SAMPLE_PICTURE_ID,
+} from './presets';
+import { makeSampleFramePhoto, makeSamplePicture } from './samples';
+import { newId, sanitizeColor, sanitizeLabel } from './sanitize';
+import { DEFAULT_SETTINGS, parseSettings, settingsKey } from './settings';
+import { suggestPairing } from './suggest';
+import { buildLibraryExport, parseLibraryExport } from './transfer';
+import type { AssetKind, DeskSettings, Quad, StoredAsset, StoredJob } from './types';
+
+const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left'] as const;
+
+export function App() {
+  const [desk, setDesk] = useState<DeskSettings>(DEFAULT_SETTINGS);
+  const [assets, setAssets] = useState<StoredAsset[]>([]);
+  const [jobs, setJobs] = useState<StoredJob[]>([]);
+  const [sample, setSample] = useState<StoredAsset | null>(null);
+  const [sampleFrame, setSampleFrame] = useState<StoredAsset | null>(null);
+  const [hydrated, setHydrated] = useState(false);
+  const [status, setStatus] = useState('Pictures stay in this browser. They are not uploaded.');
+  const [reason, setReason] = useState('');
+  const [confidence, setConfidence] = useState<number | null>(null);
+  const [liveQuad, setLiveQuad] = useState<Quad | null>(null);
+  const [warpQuad, setWarpQuad] = useState<Quad | null>(null);
+  const [layout, setLayout] = useState<StageLayout | null>(null);
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const baseRef = useRef<HTMLCanvasElement>(null);
+  const guideRef = useRef<HTMLCanvasElement>(null);
+  const layoutRef = useRef<StageLayout | null>(null);
+  const quadRef = useRef<Quad | null>(null);
+  const dragRef = useRef<number | null>(null);
+  const detectToken = useRef(0);
+  const urls = useRef(new Map<string, string>());
+  const bitmaps = useRef(new Map<string, ImageBitmap>());
+  const pictureInput = useRef<HTMLInputElement>(null);
+  const mouldingInput = useRef<HTMLInputElement>(null);
+  const framePhotoInput = useRef<HTMLInputElement>(null);
+  const frameCameraInput = useRef<HTMLInputElement>(null);
+  const mountInput = useRef<HTMLInputElement>(null);
+  const importInput = useRef<HTMLInputElement>(null);
+
+  const pictures = useMemo(() => {
+    const stored = assets.filter((asset) => asset.kind === 'picture').sort((a, b) => b.createdAt - a.createdAt);
+    return sample ? [...stored, sample] : stored;
+  }, [assets, sample]);
+
+  const frames = useMemo(() => {
+    const stored = assets
+      .filter((asset) => asset.kind === 'moulding' || asset.kind === 'frame-photo')
+      .sort((a, b) => b.createdAt - a.createdAt);
+    return sampleFrame ? [...stored, sampleFrame] : stored;
+  }, [assets, sampleFrame]);
+
+  const mounts = useMemo(
+    () => assets.filter((asset) => asset.kind === 'mount').sort((a, b) => b.createdAt - a.createdAt),
+    [assets],
+  );
+
+  const picture = pictures.find((item) => item.id === desk.pictureId) ?? sample;
+  const framePhoto =
+    frames.find((item) => item.id === desk.frameId && item.kind === 'frame-photo') ?? null;
+  const moulding = frames.find((item) => item.id === desk.frameId && item.kind === 'moulding') ?? null;
+  const frameStyle = FRAME_LOOKS.find((item) => item.id === desk.frameId) ?? null;
+  const mountAsset = mounts.find((item) => item.id === desk.mountId) ?? null;
+  const mountSwatch = MOUNTS.find((item) => item.id === desk.mountId);
+  const mountColor = mountAsset
+    ? '#f3e6c8'
+    : mountSwatch
+      ? mountSwatch.color
+      : sanitizeColor(desk.customMount, DEFAULT_SETTINGS.customMount);
+
+  const frameInches = framePhoto || desk.frameId === NO_FRAME_ID ? 0 : desk.frameWidthIn;
+  const outside = outsideSize(desk.artWidthIn, desk.artHeightIn, desk.mountWidthIn, frameInches);
+  const photoMode = Boolean(framePhoto);
+  const mismatch = picture?.width && picture.height
+    ? aspectMismatch(picture.width, picture.height, desk.artWidthIn, desk.artHeightIn)
+    : false;
+
+  useEffect(() => {
+    layoutRef.current = layout;
+  }, [layout]);
+
+  useEffect(() => {
+    const urlsNow = urls.current;
+    const bitmapsNow = bitmaps.current;
+    return () => {
+      for (const url of urlsNow.values()) URL.revokeObjectURL(url);
+      urlsNow.clear();
+      for (const bitmap of bitmapsNow.values()) bitmap.close();
+      bitmapsNow.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      const rect = el.getBoundingClientRect();
+      setStageSize({ w: rect.width, h: rect.height });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let cancel = false;
+    void (async () => {
+      const [storedAssets, storedJobs, samplePicture, samplePhoto] = await Promise.all([
+        loadAssets().catch(() => [] as StoredAsset[]),
+        loadJobs().catch(() => [] as StoredJob[]),
+        makeSamplePicture(),
+        makeSampleFramePhoto(),
+      ]);
+      if (cancel) return;
+      setAssets(storedAssets);
+      setJobs(storedJobs.sort((a, b) => b.updatedAt - a.updatedAt));
+      setSample(samplePicture);
+      setSampleFrame(samplePhoto);
+      let next = DEFAULT_SETTINGS;
+      try {
+        const raw = localStorage.getItem(settingsKey());
+        if (raw) next = parseSettings(raw) ?? DEFAULT_SETTINGS;
+      } catch {
+        next = DEFAULT_SETTINGS;
+      }
+      const knownPicture =
+        next.pictureId === SAMPLE_PICTURE_ID || storedAssets.some((asset) => asset.id === next.pictureId);
+      if (!knownPicture) next = { ...next, pictureId: SAMPLE_PICTURE_ID };
+      setDesk(next);
+      quadRef.current = next.opening;
+      setLiveQuad(next.opening);
+      setWarpQuad(next.opening);
+      setHydrated(true);
+      if (!storageIsPersistent()) {
+        setStatus('This browser will keep pictures only until you close the tab.');
+      }
+      const photo =
+        (next.frameId === samplePhoto.id ? samplePhoto : null) ??
+        storedAssets.find((asset) => asset.id === next.frameId && asset.kind === 'frame-photo');
+      if (photo && !next.opening) void fitPhoto(photo, detectToken);
+    })();
+    return () => {
+      cancel = true;
+    };
+    // The library is loaded once. Later edits go through the handlers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      localStorage.setItem(settingsKey(), JSON.stringify({ ...desk, opening: warpQuad }));
+    } catch {
+      /* Storage can be blocked. The preview still works. */
+    }
+  }, [desk, hydrated, warpQuad]);
+
+  useEffect(() => {
+    const canvas = baseRef.current;
+    if (!canvas || stageSize.w < 20 || stageSize.h < 20) return;
+    if (desk.pictureId === SAMPLE_PICTURE_ID && !sample) return;
+    let cancel = false;
+    void (async () => {
+      try {
+        const request = await buildRequest(canvas, stageSize.w, stageSize.h, Math.min(2, window.devicePixelRatio || 1));
+        if (cancel) return;
+        setLayout(compose(request));
+      } catch {
+        if (!cancel) setStatus('The preview could not be drawn.');
+      }
+    })();
+    return () => {
+      cancel = true;
+    };
+  }, [desk, warpQuad, stageSize, picture, framePhoto, moulding, frameStyle, mountAsset, sample, assets]);
+
+  useEffect(() => {
+    if (!guideRef.current || !layout) return;
+    drawGuide(guideRef.current, layout, photoMode ? liveQuad : null);
+  }, [layout, liveQuad, photoMode]);
+
+  function urlFor(asset: StoredAsset): string {
+    const existing = urls.current.get(asset.id);
+    if (existing) return existing;
+    const url = URL.createObjectURL(asset.blob);
+    urls.current.set(asset.id, url);
+    return url;
+  }
+
+  async function bitmapFor(asset: StoredAsset): Promise<ImageBitmap> {
+    const existing = bitmaps.current.get(asset.id);
+    if (existing) return existing;
+    const bitmap = await createImageBitmap(asset.blob);
+    bitmaps.current.set(asset.id, bitmap);
+    return bitmap;
+  }
+
+  async function buildRequest(
+    canvas: HTMLCanvasElement,
+    cssWidth: number,
+    cssHeight: number,
+    dpr: number,
+  ) {
+    const art = picture ? await bitmapFor(picture) : null;
+    const mouldingImage = moulding ? await bitmapFor(moulding) : null;
+    const photo = framePhoto ? await bitmapFor(framePhoto) : null;
+    const mountImage = mountAsset ? await bitmapFor(mountAsset) : null;
+    return {
+      canvas,
+      cssWidth,
+      cssHeight,
+      dpr,
+      art,
+      artWidthIn: desk.artWidthIn,
+      artHeightIn: desk.artHeightIn,
+      fit: desk.fit,
+      mountColor,
+      mountImage,
+      mountWidthIn: desk.mountWidthIn,
+      linerOn: desk.linerOn,
+      linerColor: desk.linerColor,
+      linerRevealIn: desk.linerRevealIn,
+      frameWidthIn: desk.frameWidthIn,
+      frameStyle: photo ? null : frameStyle,
+      moulding: photo ? null : mouldingImage,
+      framePhoto: photo,
+      opening: photo ? warpQuad : null,
+      glass: desk.glass,
+    };
+  }
+
+  function patch(partial: Partial<DeskSettings>) {
+    setDesk((current) => ({ ...current, ...partial }));
+  }
+
+  function setBoth(quad: Quad | null) {
+    quadRef.current = quad;
+    setLiveQuad(quad);
+    setWarpQuad(quad);
+  }
+
+  async function fitPhoto(
+    asset: StoredAsset,
+    tokens: { current: number } = detectToken,
+  ) {
+    const token = ++tokens.current;
+    setBusy(true);
+    setStatus('Finding the opening in the frame photo…');
+    try {
+      const result = await detectOpening(asset.blob);
+      if (token !== detectToken.current) return;
+      setBoth(result.quad);
+      setConfidence(result.confidence);
+      setStatus(
+        result.confidence >= 0.45
+          ? 'Opening found. Drag a corner if it sits off the inner edge.'
+          : 'Drag the four corners onto the inside edge of the frame.',
+      );
+    } catch {
+      if (token !== detectToken.current) return;
+      setBoth(defaultOpening());
+      setConfidence(0);
+      setStatus('Drag the four corners onto the inside edge of the frame.');
+    } finally {
+      if (token === detectToken.current) setBusy(false);
+    }
+  }
+
+  function chooseFrame(id: string) {
+    setPendingDelete(null);
+    setReason('');
+    patch({ frameId: id });
+    const photo = frames.find((item) => item.id === id && item.kind === 'frame-photo');
+    if (photo) {
+      void fitPhoto(photo);
+      return;
+    }
+    detectToken.current += 1;
+    setBoth(null);
+    setConfidence(null);
+  }
+
+  async function addFiles(kind: AssetKind, list: File[]) {
+    const incoming = list.filter((file) => file.size > 0).slice(0, 20);
+    if (incoming.length === 0) return;
+    const room = MAX_LIBRARY - assets.length;
+    if (room <= 0) {
+      setStatus(`The library holds ${MAX_LIBRARY} uploads. Remove one, then add another.`);
+      return;
+    }
+    const batch = incoming.slice(0, room);
+    setBusy(true);
+    let added = 0;
+    let skipped = incoming.length - batch.length;
+    const created: StoredAsset[] = [];
+    for (const file of batch) {
+      try {
+        const image = await imageFromFile(file);
+        const asset: StoredAsset = {
+          id: newId(),
+          kind,
+          name: image.name,
+          blob: image.blob,
+          width: image.width,
+          height: image.height,
+          createdAt: Date.now(),
+        };
+        await saveAsset(asset);
+        created.push(asset);
+        added += 1;
+      } catch (error) {
+        skipped += 1;
+        setStatus(imageErrorMessage(error));
+      }
+    }
+    if (created.length > 0) {
+      setAssets((current) => [...created, ...current]);
+      const first = created[0];
+      if (kind === 'picture') patch({ pictureId: first.id });
+      if (kind === 'mount') patch({ mountId: first.id });
+      if (kind === 'moulding') chooseFrame(first.id);
+      if (kind === 'frame-photo') {
+        setAssets((current) => current);
+        patch({ frameId: first.id });
+        void fitPhoto(first);
+      }
+      if (skipped === 0) {
+        setStatus(added === 1 ? `Added ${first.name}.` : `Added ${added} photos.`);
+      }
+    }
+    setBusy(false);
+  }
+
+  async function removeAsset(id: string) {
+    if (pendingDelete !== id) {
+      setPendingDelete(id);
+      return;
+    }
+    setPendingDelete(null);
+    try {
+      await deleteAsset(id);
+    } catch {
+      setStatus('Could not remove that sample.');
+      return;
+    }
+    urls.current.get(id) && URL.revokeObjectURL(urls.current.get(id)!);
+    urls.current.delete(id);
+    bitmaps.current.get(id)?.close();
+    bitmaps.current.delete(id);
+    setAssets((current) => current.filter((asset) => asset.id !== id));
+    setDesk((current) => ({
+      ...current,
+      pictureId: current.pictureId === id ? SAMPLE_PICTURE_ID : current.pictureId,
+      frameId: current.frameId === id ? 'walnut' : current.frameId,
+      mountId: current.mountId === id ? 'cream' : current.mountId,
+    }));
+    if (desk.frameId === id) setBoth(null);
+    setStatus('Removed from this browser.');
+  }
+
+  async function suggest() {
+    if (!picture) return;
+    setBusy(true);
+    try {
+      const pixels = await pixelsFromBlob(picture.blob);
+      const suggestion = suggestPairing(
+        pixels.data,
+        pixels.width,
+        pixels.height,
+        desk.artWidthIn,
+        desk.artHeightIn,
+      );
+      setDesk((current) => ({
+        ...current,
+        frameId: photoMode ? current.frameId : suggestion.frameId,
+        mountId: suggestion.mountId,
+        mountWidthIn: suggestion.mountWidthIn,
+        linerOn: false,
+      }));
+      if (!photoMode) {
+        detectToken.current += 1;
+        setBoth(null);
+        setConfidence(null);
+      }
+      setReason(
+        photoMode
+          ? `${suggestion.mountName} mount at ${formatInches(suggestion.mountWidthIn)}. The frame photo stays. ${suggestion.reason}`
+          : `${suggestion.frameName} frame, ${suggestion.mountName.toLowerCase()} mount at ${formatInches(suggestion.mountWidthIn)}. ${suggestion.reason}`,
+      );
+    } catch {
+      setStatus('Could not read the picture colours.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCurrent() {
+    const id = desk.jobId || newId();
+    const name = sanitizeLabel(desk.jobName) || 'Untitled job';
+    const job: StoredJob = {
+      ...desk,
+      id,
+      jobId: id,
+      jobName: name,
+      opening: warpQuad,
+      updatedAt: Date.now(),
+    };
+    try {
+      if (!desk.jobId && jobs.length >= MAX_JOBS) {
+        const oldest = [...jobs].sort((a, b) => a.updatedAt - b.updatedAt)[0];
+        if (oldest) await deleteJob(oldest.id);
+      }
+      await saveJob(job);
+      setJobs((current) => [job, ...current.filter((item) => item.id !== id)].slice(0, MAX_JOBS));
+      patch({ jobId: id, jobName: name });
+      setStatus(`Saved ${name}.`);
+    } catch (error) {
+      setStatus(
+        error instanceof StorageFullError
+          ? 'This browser is out of space. Remove a few pictures, then try again.'
+          : 'Could not save that job.',
+      );
+    }
+  }
+
+  function openJob(id: string) {
+    const job = jobs.find((item) => item.id === id);
+    if (!job) return;
+    const next = parseSettings(JSON.stringify(job));
+    if (!next) return;
+    detectToken.current += 1;
+    setDesk({ ...next, jobId: job.id, jobName: sanitizeLabel(job.jobName) || next.jobName });
+    setBoth(job.opening);
+    setConfidence(null);
+    setReason('');
+    setStatus(`Opened ${sanitizeLabel(job.jobName) || 'job'}.`);
+  }
+
+  async function removeJob() {
+    if (!desk.jobId) return;
+    if (pendingDelete !== `job:${desk.jobId}`) {
+      setPendingDelete(`job:${desk.jobId}`);
+      return;
+    }
+    const id = desk.jobId;
+    setPendingDelete(null);
+    try {
+      await deleteJob(id);
+    } catch {
+      setStatus('Could not delete that job.');
+      return;
+    }
+    setJobs((current) => current.filter((job) => job.id !== id));
+    patch({ jobId: '', jobName: '' });
+    setStatus('Job deleted. The picture and frame stay on the bench.');
+  }
+
+  async function download() {
+    const canvas = document.createElement('canvas');
+    let css = { w: 1200, h: 900 };
+    if (framePhoto) {
+      const long = Math.max(framePhoto.width, framePhoto.height);
+      const scale = Math.min(1, 1600 / long);
+      css = { w: framePhoto.width * scale, h: framePhoto.height * scale };
+    } else {
+      const long = Math.max(outside.w, outside.h);
+      const ppi = 1500 / long;
+      css = { w: outside.w * ppi + 120, h: outside.h * ppi + 120 };
+    }
+    const request = await buildRequest(canvas, css.w, css.h, 1);
+    compose(request);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) {
+      setStatus('Could not prepare the download.');
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = downloadName(desk.jobName);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  async function exportLibrary() {
+    setBusy(true);
+    try {
+      const payload = await Promise.all(
+        assets.map(async (asset) => ({
+          id: asset.id,
+          kind: asset.kind,
+          name: asset.name,
+          bytes: new Uint8Array(await asset.blob.arrayBuffer()),
+        })),
+      );
+      const json = buildLibraryExport(payload, jobs);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'frame-desk-library.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setStatus('Library downloaded. It contains your pictures, so keep the file private.');
+    } catch {
+      setStatus('Could not export the library.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importLibrary(file: File) {
+    if (file.size > MAX_IMPORT_BYTES) {
+      setStatus('That library file is too large.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const text = await file.text();
+      const parsed = parseLibraryExport(text);
+      if ('error' in parsed) {
+        setStatus(parsed.error);
+        return;
+      }
+      let added = 0;
+      for (const item of parsed.assets) {
+        if (assets.length + added >= MAX_LIBRARY) break;
+        try {
+          const image = await imageFromBytes(item.bytes, item.name);
+          const asset: StoredAsset = {
+            id: item.id || newId(),
+            kind: item.kind,
+            name: image.name,
+            blob: image.blob,
+            width: image.width,
+            height: image.height,
+            createdAt: Date.now(),
+          };
+          await saveAsset(asset);
+          setAssets((current) => [asset, ...current.filter((existing) => existing.id !== asset.id)]);
+          added += 1;
+        } catch {
+          /* Skip a bad image and keep going. */
+        }
+      }
+      for (const job of parsed.jobs) {
+        const id = job.id || newId();
+        const next = { ...job, id, jobId: id };
+        await saveJob(next);
+        setJobs((current) => [next, ...current.filter((existing) => existing.id !== id)].slice(0, MAX_JOBS));
+      }
+      setStatus(
+        added === 0 && parsed.jobs.length === 0
+          ? 'Nothing in that file could be imported.'
+          : `Imported ${added} photo${added === 1 ? '' : 's'}.`,
+      );
+    } catch {
+      setStatus('Could not import that file.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function pointerToQuad(event: React.PointerEvent) {
+    const current = layoutRef.current;
+    const stage = stageRef.current;
+    if (!current || !stage || current.photoW < 1) return null;
+    const rect = stage.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left - current.photoX) / current.photoW,
+      y: (event.clientY - rect.top - current.photoY) / current.photoH,
+    };
+  }
+
+  function moveCorner(index: number, x: number, y: number, commit: boolean) {
+    const prev = quadRef.current ?? defaultOpening();
+    const next = applyCorner(prev, index, x, y);
+    quadRef.current = next;
+    setLiveQuad(next);
+    if (commit) setWarpQuad(next);
+  }
+
+  const presetIndex = ART_PRESETS.findIndex(
+    (item) => Math.abs(item.w - desk.artWidthIn) < 0.01 && Math.abs(item.h - desk.artHeightIn) < 0.01,
+  );
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <p className="wordmark">Frame Desk</p>
+          <p className="tagline">Picture, mount, and frame, to scale.</p>
+        </div>
+        <label className="job-name">
+          <span>Job</span>
+          <input
+            value={desk.jobName}
+            maxLength={80}
+            placeholder="Customer or job"
+            onChange={(event) => patch({ jobName: sanitizeLabel(event.target.value) })}
+          />
+        </label>
+        <div className="top-actions">
+          <label className="job-pick">
+            <span className="visually-hidden">Saved jobs</span>
+            <select value={desk.jobId} onChange={(event) => openJob(event.target.value)}>
+              <option value="">Saved jobs</option>
+              {jobs.map((job) => (
+                <option key={job.id} value={job.id}>
+                  {job.jobName || 'Untitled job'}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="ghost" onClick={() => patch({ jobId: '', jobName: '' })}>
+            New job
+          </button>
+          <button type="button" className="ghost" onClick={() => void saveCurrent()}>
+            Save job
+          </button>
+          <button type="button" className="ghost" onClick={() => window.print()}>
+            Print
+          </button>
+          <button type="button" className="primary" onClick={() => void download()}>
+            Download
+          </button>
+        </div>
+      </header>
+
+      <div className="workspace">
+        <aside className="library">
+          <section
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              void addFiles('picture', [...event.dataTransfer.files]);
+            }}
+          >
+            <h2>Pictures</h2>
+            <p className="hint">The print the customer brought in. Drop it here.</p>
+            <div className="tiles">
+              <button type="button" className="tile add" onClick={() => pictureInput.current?.click()}>
+                <span className="thumb add-thumb">Add</span>
+                <span className="tile-name">Pictures</span>
+              </button>
+              {pictures.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={item.id === picture?.id ? 'tile selected' : 'tile'}
+                  onClick={() => {
+                    setPendingDelete(null);
+                    patch({ pictureId: item.id });
+                  }}
+                >
+                  <span className="thumb">
+                    <img src={urlFor(item)} alt="" />
+                  </span>
+                  <span className="tile-name">{item.name}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section>
+            <h2>Frames</h2>
+            <p className="hint">
+              A moulding is a close-up of the edge. A frame photo is the whole frame — the picture is fitted into the opening.
+            </p>
+            <div className="button-row">
+              <button type="button" className="primary" onClick={() => frameCameraInput.current?.click()}>
+                Photograph a frame
+              </button>
+              <button type="button" className="ghost" onClick={() => framePhotoInput.current?.click()}>
+                Upload frame photo
+              </button>
+              <button type="button" className="ghost" onClick={() => mouldingInput.current?.click()}>
+                Add moulding
+              </button>
+            </div>
+            <div className="tiles">
+              {frames.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={item.id === desk.frameId ? 'tile selected' : 'tile'}
+                  onClick={() => chooseFrame(item.id)}
+                >
+                  <span className="thumb">
+                    <img src={urlFor(item)} alt="" />
+                  </span>
+                  <span className="tile-name">{item.name}</span>
+                </button>
+              ))}
+              {FRAME_LOOKS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={item.id === desk.frameId ? 'tile selected' : 'tile'}
+                  onClick={() => chooseFrame(item.id)}
+                >
+                  <span className="thumb">
+                    <span className="mini-frame" style={{ borderColor: item.swatch, backgroundColor: item.swatch }}>
+                      <span className="mini-opening" />
+                    </span>
+                  </span>
+                  <span className="tile-name">{item.name}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                className={desk.frameId === NO_FRAME_ID ? 'tile selected' : 'tile'}
+                onClick={() => chooseFrame(NO_FRAME_ID)}
+              >
+                <span className="thumb">
+                  <span className="mini-none">No frame</span>
+                </span>
+                <span className="tile-name">Mount only</span>
+              </button>
+            </div>
+          </section>
+
+          <section>
+            <h2>Mounts</h2>
+            <p className="hint">The border between the picture and the frame. Add as many boards as you stock.</p>
+            <div className="tiles">
+              <button type="button" className="tile add" onClick={() => mountInput.current?.click()}>
+                <span className="thumb add-thumb">Add</span>
+                <span className="tile-name">Mount</span>
+              </button>
+              {mounts.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={item.id === desk.mountId ? 'tile selected' : 'tile'}
+                  onClick={() => patch({ mountId: item.id })}
+                >
+                  <span className="thumb">
+                    <img src={urlFor(item)} alt="" />
+                  </span>
+                  <span className="tile-name">{item.name}</span>
+                </button>
+              ))}
+              {MOUNTS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={item.id === desk.mountId ? 'tile selected' : 'tile'}
+                  onClick={() => patch({ mountId: item.id })}
+                >
+                  <span className="thumb" style={{ backgroundColor: item.color }} />
+                  <span className="tile-name">{item.name}</span>
+                </button>
+              ))}
+              <label className={desk.mountId === CUSTOM_MOUNT_ID ? 'tile selected' : 'tile'}>
+                <span className="thumb" style={{ backgroundColor: sanitizeColor(desk.customMount, '#f3e6c8') }}>
+                  <input
+                    type="color"
+                    value={sanitizeColor(desk.customMount, '#f3e6c8')}
+                    aria-label="Custom mount colour"
+                    onChange={(event) => {
+                      const color = sanitizeColor(event.target.value, desk.customMount);
+                      patch({ customMount: color, mountId: CUSTOM_MOUNT_ID });
+                    }}
+                  />
+                </span>
+                <span className="tile-name">Custom</span>
+              </label>
+            </div>
+          </section>
+
+          {picture && picture.id !== SAMPLE_PICTURE_ID && (
+            <button type="button" className="text-button" onClick={() => void removeAsset(picture.id)}>
+              {pendingDelete === picture.id ? 'Confirm remove picture' : 'Remove picture'}
+            </button>
+          )}
+          {desk.frameId !== NO_FRAME_ID && !frameStyle && desk.frameId !== SAMPLE_FRAME_ID && (
+            <button type="button" className="text-button" onClick={() => void removeAsset(desk.frameId)}>
+              {pendingDelete === desk.frameId ? 'Confirm remove frame' : 'Remove frame'}
+            </button>
+          )}
+          {mountAsset && (
+            <button type="button" className="text-button" onClick={() => void removeAsset(mountAsset.id)}>
+              {pendingDelete === mountAsset.id ? 'Confirm remove mount' : 'Remove mount'}
+            </button>
+          )}
+
+          <div className="library-footer">
+            <button type="button" className="text-button" onClick={() => void exportLibrary()} disabled={busy}>
+              Export library
+            </button>
+            <button type="button" className="text-button" onClick={() => importInput.current?.click()} disabled={busy}>
+              Import library
+            </button>
+            <p className="hint">Customer pictures stay in this browser on this device.</p>
+          </div>
+        </aside>
+
+        <div className="stage-column">
+          <div
+            className="stage"
+            ref={stageRef}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              void addFiles('picture', [...event.dataTransfer.files]);
+            }}
+          >
+            <canvas ref={baseRef} data-testid="preview" aria-label="Framed preview" />
+            <canvas ref={guideRef} className="guide-canvas" />
+            {photoMode && layout && liveQuad && layout.photoW > 0 &&
+              liveQuad.map((point, index) => (
+                <button
+                  key={CORNERS[index]}
+                  type="button"
+                  className="handle"
+                  style={{
+                    left: layout.photoX + point.x * layout.photoW,
+                    top: layout.photoY + point.y * layout.photoH,
+                  }}
+                  aria-label={CORNERS[index]}
+                  onPointerDown={(event) => {
+                    event.preventDefault();
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    dragRef.current = index;
+                  }}
+                  onPointerMove={(event) => {
+                    if (dragRef.current !== index) return;
+                    const next = pointerToQuad(event);
+                    if (!next) return;
+                    moveCorner(index, next.x, next.y, false);
+                  }}
+                  onPointerUp={(event) => {
+                    if (dragRef.current !== index) return;
+                    dragRef.current = null;
+                    const next = pointerToQuad(event);
+                    if (next) moveCorner(index, next.x, next.y, true);
+                    else setWarpQuad(quadRef.current);
+                  }}
+                  onKeyDown={(event) => {
+                    const step = event.shiftKey ? 0.02 : 0.005;
+                    const key = event.key;
+                    const move =
+                      key === 'ArrowLeft'
+                        ? [-step, 0]
+                        : key === 'ArrowRight'
+                          ? [step, 0]
+                          : key === 'ArrowUp'
+                            ? [0, -step]
+                            : key === 'ArrowDown'
+                              ? [0, step]
+                              : null;
+                    if (!move || !quadRef.current) return;
+                    event.preventDefault();
+                    const current = quadRef.current[index];
+                    moveCorner(index, current.x + move[0], current.y + move[1], true);
+                  }}
+                />
+              ))}
+          </div>
+          <div className="readout">
+            {photoMode ? (
+              <div>
+                <p className="outside-label">Fitted into the frame photo</p>
+                <strong data-testid="outside-size">
+                  {formatPair(desk.artWidthIn, desk.artHeightIn)}
+                </strong>
+                <p className="outside-detail">
+                  Picture {formatPair(desk.artWidthIn, desk.artHeightIn)} in · mount {formatInches(desk.mountWidthIn)} each side
+                </p>
+              </div>
+            ) : (
+              <div>
+                <p className="outside-label">Outside size</p>
+                <strong data-testid="outside-size">{formatPair(outside.w, outside.h)}</strong>
+                <p className="outside-detail">
+                  {formatPair(outside.w, outside.h)} in · {formatCm(outside.w)} × {formatCm(outside.h)} cm
+                </p>
+                <p className="outside-detail">
+                  {formatPair(desk.artWidthIn, desk.artHeightIn)} picture · {formatInches(desk.mountWidthIn)} mount ·{' '}
+                  {frameInches === 0 ? 'no frame' : `${formatInches(frameInches)} frame`}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <aside className="controls">
+          <section>
+            <h2>Picture size</h2>
+            <p className="hint">The opening you will cut, in inches. Not the camera pixel size.</p>
+            <label className="field">
+              <span>Common sizes</span>
+              <select
+                value={presetIndex >= 0 ? String(presetIndex) : ''}
+                onChange={(event) => {
+                  const index = Number(event.target.value);
+                  const preset = ART_PRESETS[index];
+                  if (!preset) return;
+                  patch({ artWidthIn: preset.w, artHeightIn: preset.h });
+                }}
+              >
+                <option value="">Custom</option>
+                {ART_PRESETS.map((item, index) => (
+                  <option key={`${item.w}x${item.h}`} value={index}>
+                    {formatPair(item.w, item.h)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="size-row">
+              <label className="field">
+                <span>Width</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={80}
+                  step={0.125}
+                  value={desk.artWidthIn}
+                  onChange={(event) =>
+                    patch({ artWidthIn: clampNumber(event.target.valueAsNumber, 1, 80, desk.artWidthIn) })
+                  }
+                />
+              </label>
+              <button
+                type="button"
+                className="ghost swap"
+                onClick={() => patch({ artWidthIn: desk.artHeightIn, artHeightIn: desk.artWidthIn })}
+              >
+                Swap
+              </button>
+              <label className="field">
+                <span>Height</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={80}
+                  step={0.125}
+                  value={desk.artHeightIn}
+                  onChange={(event) =>
+                    patch({ artHeightIn: clampNumber(event.target.valueAsNumber, 1, 80, desk.artHeightIn) })
+                  }
+                />
+              </label>
+            </div>
+            <div className="segment" role="group" aria-label="How the picture sits in the opening">
+              <button type="button" aria-pressed={desk.fit === 'contain'} onClick={() => patch({ fit: 'contain' })}>
+                Whole picture
+              </button>
+              <button type="button" aria-pressed={desk.fit === 'cover'} onClick={() => patch({ fit: 'cover' })}>
+                Crop to size
+              </button>
+            </div>
+            {mismatch && desk.fit === 'contain' && (
+              <p className="hint">This picture’s shape does not match the size. Change the size, or use Crop to size.</p>
+            )}
+            {mismatch && desk.fit === 'cover' && (
+              <p className="hint">Crop to size cuts the picture so it fills the opening.</p>
+            )}
+          </section>
+
+          <section>
+            <h2>Mount width</h2>
+            <p className="hint">Each side, in inches. 1½ is one and a half. Type any other width, such as 1.2.</p>
+            <div className="chips">
+              {MOUNT_WIDTHS.map((width) => (
+                <button
+                  key={width}
+                  type="button"
+                  className={Math.abs(desk.mountWidthIn - width) < 0.01 ? 'chip selected' : 'chip'}
+                  onClick={() => setMountWidth(width)}
+                >
+                  {formatInches(width)}
+                </button>
+              ))}
+            </div>
+            <label className="field inline">
+              <span>Custom</span>
+              <input
+                type="number"
+                min={0}
+                max={8}
+                step={0.125}
+                value={desk.mountWidthIn}
+                onChange={(event) => setMountWidth(event.target.valueAsNumber)}
+              />
+              <span>{formatInches(desk.mountWidthIn)} each side</span>
+            </label>
+            <button
+              type="button"
+              className="ghost"
+              aria-pressed={desk.linerOn}
+              disabled={desk.mountWidthIn < 0.5}
+              onClick={() => patch({ linerOn: !desk.linerOn })}
+            >
+              {desk.linerOn ? 'Liner on' : 'Add a liner'}
+            </button>
+            {desk.linerOn && (
+              <div className="liner">
+                <p className="hint">The liner sits inside the mount. It does not change the outside size.</p>
+                <div className="chips">
+                  {LINER_REVEALS.map((width) => (
+                    <button
+                      key={width}
+                      type="button"
+                      className={Math.abs(desk.linerRevealIn - width) < 0.01 ? 'chip selected' : 'chip'}
+                      onClick={() => patch({ linerRevealIn: width })}
+                    >
+                      {formatInches(width)}
+                    </button>
+                  ))}
+                </div>
+                <label className="field inline">
+                  <span>Liner colour</span>
+                  <input
+                    type="color"
+                    value={sanitizeColor(desk.linerColor, '#2a2a2a')}
+                    aria-label="Liner colour"
+                    onChange={(event) =>
+                      patch({ linerColor: sanitizeColor(event.target.value, desk.linerColor) })
+                    }
+                  />
+                </label>
+              </div>
+            )}
+          </section>
+
+          {!photoMode && desk.frameId !== NO_FRAME_ID && (
+            <section>
+              <h2>Frame face</h2>
+              <p className="hint">The width of the moulding, in inches.</p>
+              <div className="chips">
+                {FRAME_WIDTHS.map((width) => (
+                  <button
+                    key={width}
+                    type="button"
+                    className={Math.abs(desk.frameWidthIn - width) < 0.01 ? 'chip selected' : 'chip'}
+                    onClick={() => patch({ frameWidthIn: width })}
+                  >
+                    {formatInches(width)}
+                  </button>
+                ))}
+              </div>
+              <label className="field inline">
+                <span>Custom</span>
+                <input
+                  type="number"
+                  min={0.25}
+                  max={6}
+                  step={0.125}
+                  value={desk.frameWidthIn}
+                  onChange={(event) =>
+                    patch({ frameWidthIn: clampNumber(event.target.valueAsNumber, 0.25, 6, desk.frameWidthIn) })
+                  }
+                />
+              </label>
+            </section>
+          )}
+
+          {photoMode && (
+            <section>
+              <h2>Frame photo</h2>
+              <p className="hint">
+                {confidence !== null && confidence < 0.45
+                  ? 'The opening is uncertain. Drag the corners onto the inner edge.'
+                  : 'Drag a corner if the picture does not meet the inner edge.'}
+              </p>
+              <button
+                type="button"
+                className="ghost"
+                disabled={busy || !framePhoto}
+                onClick={() => framePhoto && void fitPhoto(framePhoto)}
+              >
+                Find the opening again
+              </button>
+            </section>
+          )}
+
+          <section>
+            <h2>Pairing</h2>
+            <button type="button" className="primary" disabled={busy || !picture} onClick={() => void suggest()}>
+              Suggest a fit
+            </button>
+            <p className="hint">Chosen on this device from the picture’s colours. Nothing is sent away.</p>
+            {reason && <p className="reason">{reason}</p>}
+            <button
+              type="button"
+              className="ghost"
+              aria-pressed={desk.glass}
+              onClick={() => patch({ glass: !desk.glass })}
+            >
+              {desk.glass ? 'Glass on' : 'Glass off'}
+            </button>
+          </section>
+
+          {desk.jobId && (
+            <button type="button" className="text-button" onClick={() => void removeJob()}>
+              {pendingDelete === `job:${desk.jobId}` ? 'Confirm delete job' : 'Delete job'}
+            </button>
+          )}
+          <p className="status" role="status">
+            {status}
+          </p>
+        </aside>
+      </div>
+
+      <input
+        ref={pictureInput}
+        className="visually-hidden"
+        type="file"
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        multiple
+        tabIndex={-1}
+        onChange={(event) => {
+          void addFiles('picture', [...(event.target.files ?? [])]);
+          event.target.value = '';
+        }}
+      />
+      <input
+        ref={mouldingInput}
+        className="visually-hidden"
+        type="file"
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        multiple
+        tabIndex={-1}
+        onChange={(event) => {
+          void addFiles('moulding', [...(event.target.files ?? [])]);
+          event.target.value = '';
+        }}
+      />
+      <input
+        ref={framePhotoInput}
+        className="visually-hidden"
+        type="file"
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        tabIndex={-1}
+        onChange={(event) => {
+          void addFiles('frame-photo', [...(event.target.files ?? [])]);
+          event.target.value = '';
+        }}
+      />
+      <input
+        ref={frameCameraInput}
+        className="visually-hidden"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        tabIndex={-1}
+        onChange={(event) => {
+          void addFiles('frame-photo', [...(event.target.files ?? [])]);
+          event.target.value = '';
+        }}
+      />
+      <input
+        ref={mountInput}
+        className="visually-hidden"
+        type="file"
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        multiple
+        tabIndex={-1}
+        onChange={(event) => {
+          void addFiles('mount', [...(event.target.files ?? [])]);
+          event.target.value = '';
+        }}
+      />
+      <input
+        ref={importInput}
+        className="visually-hidden"
+        type="file"
+        accept="application/json,.json"
+        tabIndex={-1}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) void importLibrary(file);
+          event.target.value = '';
+        }}
+      />
+    </div>
+  );
+
+  function setMountWidth(value: number) {
+    setDesk((current) => {
+      const mountWidthIn = clampNumber(value, 0, 8, current.mountWidthIn);
+      return {
+        ...current,
+        mountWidthIn,
+        linerOn: mountWidthIn < 0.5 ? false : current.linerOn,
+        linerRevealIn: Math.min(current.linerRevealIn, Math.max(0.125, mountWidthIn - 0.125)),
+      };
+    });
+  }
+}
+
+function defaultOpening(): Quad {
+  return [
+    { x: 0.16, y: 0.16 },
+    { x: 0.84, y: 0.16 },
+    { x: 0.84, y: 0.84 },
+    { x: 0.16, y: 0.84 },
+  ];
+}
