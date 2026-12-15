@@ -4,6 +4,7 @@ import {
   clearFinishLimit,
   finishPrompt,
   finishRequestGate,
+  finishSite,
   geminiFinishRequest,
   handleFinishFrame,
   imageFromModelPayload,
@@ -55,6 +56,15 @@ describe('frame model request', () => {
   it('rejects a request without the shop header', () => {
     expect(finishRequestGate(null)).toBe('rejected');
     expect(finishRequestGate('finish')).toBe('ok');
+  });
+
+  it('accepts same-site calls and refuses a cross-site fetch', () => {
+    expect(finishSite('same-origin', 'http://127.0.0.1:4173')).toBe('ok');
+    expect(finishSite('none', null)).toBe('ok');
+    expect(finishSite('cross-site', 'https://evil.example')).toBe('rejected');
+    expect(finishSite(null, null)).toBe('rejected');
+    expect(finishSite(null, 'null')).toBe('rejected');
+    expect(finishSite(null, 'http://127.0.0.1:4173')).toBe('ok');
   });
 });
 

@@ -1,4 +1,5 @@
-import { finishRequestGate, handleFinishFrame } from '../../../src/frameModel';
+import { requireIdentity } from '../../../cursor/identity';
+import { finishRequestGate, finishSite, handleFinishFrame } from '../../../src/frameModel';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -9,6 +10,11 @@ export async function POST(request: Request): Promise<Response> {
   if (finishRequestGate(request.headers.get('x-frame-desk')) !== 'ok') {
     return Response.json({ error: 'rejected' }, { status: 400 });
   }
+  if (finishSite(request.headers.get('sec-fetch-site'), request.headers.get('origin')) !== 'ok') {
+    return Response.json({ error: 'rejected' }, { status: 400 });
+  }
+  const viewer = await requireIdentity(request);
+  if (viewer instanceof Response) return viewer;
   const declared = Number(request.headers.get('content-length') ?? '0');
   if (Number.isFinite(declared) && declared > MAX_BODY) {
     return Response.json({ error: 'rejected' }, { status: 413 });

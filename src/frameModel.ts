@@ -65,6 +65,14 @@ export function finishRequestGate(header: string | null): 'ok' | 'rejected' {
   return header === 'finish' ? 'ok' : 'rejected';
 }
 
+/** Same-site writes only. A missing fetch-site header still needs a real Origin. */
+export function finishSite(site: string | null, origin: string | null): 'ok' | 'rejected' {
+  if (site === 'same-origin' || site === 'none') return 'ok';
+  if (site) return 'rejected';
+  if (!origin || origin === 'null') return 'rejected';
+  return 'ok';
+}
+
 export function imageFromModelPayload(payload: unknown): { bytes: Uint8Array; mime: string } | null {
   const parts = collectParts(payload);
   for (const part of parts) {
