@@ -36,10 +36,11 @@ describe('frame model request', () => {
     expect(body.generationConfig.responseModalities).toEqual(['IMAGE']);
   });
 
-  it('asks for a straight length of the sample and includes only validated inches', () => {
+  it('asks for a clean finished frame and includes only validated inches', () => {
     const prompt = finishPrompt(8, 10);
     expect(prompt).toContain('Do not draw that picture');
     expect(prompt).toContain('glimpse');
+    expect(prompt).toContain('closed 45-degree mitre');
     expect(prompt).toContain('8 inches wide and 10 inches tall');
     expect(finishPrompt(Number.NaN, 10)).not.toContain('inches wide');
     expect(finishPrompt(0, 10)).not.toContain('inches wide');

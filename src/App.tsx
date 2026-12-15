@@ -16,7 +16,7 @@ import {
 } from './db';
 import { postFrameSample } from './finishClient';
 import { applyCorner, aspectMismatch, clampNumber, outsideSize } from './geometry';
-import { innerEdgeAtBottom } from './sampleFrame';
+import { innerEdgeAtBottom, plainBackdropBox } from './sampleFrame';
 import { downloadName, formatCm, formatInches, formatPair } from './format';
 import { imageErrorMessage, imageFromBytes, imageFromFile, pixelsFromBlob, readFrameSample } from './images';
 import type { FrameSampleRead } from './images';
@@ -340,7 +340,7 @@ export function App() {
       setConfidence(study.confidence);
       if (study.useFinished) {
         setStatus(
-          'A finished frame was made from your sample, with the same design. The picture stayed on this device. Drag a corner if it does not meet the inner edge.',
+          'A finished frame was made from your sample. The moulding is continuous and the corners are closed. The picture stayed on this device. Drag a corner if it does not meet the inner edge.',
         );
       } else if (study.modelNote === 'unavailable') {
         setStatus('A finished frame needs a Gemini image key. The picture is fitted into this photo for now.');
@@ -368,7 +368,7 @@ export function App() {
       const width = formatInches(face);
       if (study.modelNote === 'built') {
         setStatus(
-          `The frame is the moulding from your sample, mitred at the corners. A glimpse of the sample is enough. The frame face is ${width}.`,
+          `The frame is a continuous length of your sample, mitred at the corners. The frame face is ${width}.`,
         );
       } else if (study.modelNote === 'unavailable') {
         setStatus(
@@ -428,7 +428,23 @@ export function App() {
   }
 
   async function studyFromGenerated(blob: Blob, sampleTexture: ImageBitmap | null, arms: number): Promise<FrameStudy> {
-    const read = await readFrameSample(blob);
+    const prepared = await cropPlainBackdrop(blob);
+    const read = await readFrameSample(prepared);
+    if (read.mode === 'opening' && read.quad && read.confidence >= 0.45) {
+      read.texture?.close();
+      const finished = await createImageBitmap(prepared);
+      return {
+        auto: 'photo',
+        mode: 'photo',
+        texture: sampleTexture,
+        finished,
+        useFinished: true,
+        modelNote: 'built',
+        quad: read.quad,
+        confidence: read.confidence,
+        arms,
+      };
+    }
     if (read.texture) {
       let texture = read.texture;
       if (read.mode === 'texture') texture = await bitmapInnerDown(texture);
@@ -444,7 +460,7 @@ export function App() {
         arms: Math.max(arms, 2),
       };
     }
-    const finished = await createImageBitmap(blob);
+    const finished = await createImageBitmap(prepared);
     return {
       auto: 'photo',
       mode: 'photo',
@@ -456,6 +472,51 @@ export function App() {
       confidence: read.confidence,
       arms,
     };
+  }
+
+  async function cropPlainBackdrop(blob: Blob): Promise<Blob> {
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const scale = Math.min(1, 720 / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(16, Math.round(bitmap.width * scale));
+      const height = Math.max(16, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return blob;
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const image = ctx.getImageData(0, 0, width, height);
+      const box = plainBackdropBox(image.data, width, height);
+      if (!box) return blob;
+      const pad = 2;
+      const x0 = Math.max(0, box.minX - pad) / width;
+      const y0 = Math.max(0, box.minY - pad) / height;
+      const x1 = Math.min(width, box.maxX + 1 + pad) / width;
+      const y1 = Math.min(height, box.maxY + 1 + pad) / height;
+      const cropW = Math.max(1, Math.round((x1 - x0) * bitmap.width));
+      const cropH = Math.max(1, Math.round((y1 - y0) * bitmap.height));
+      const out = document.createElement('canvas');
+      out.width = cropW;
+      out.height = cropH;
+      const outCtx = out.getContext('2d');
+      if (!outCtx) return blob;
+      outCtx.drawImage(
+        bitmap,
+        Math.round(x0 * bitmap.width),
+        Math.round(y0 * bitmap.height),
+        cropW,
+        cropH,
+        0,
+        0,
+        cropW,
+        cropH,
+      );
+      const cropped = await new Promise<Blob | null>((resolve) => out.toBlob((result) => resolve(result), 'image/jpeg', 0.92));
+      return cropped ?? blob;
+    } finally {
+      bitmap.close();
+    }
   }
 
   async function bitmapInnerDown(bitmap: ImageBitmap): Promise<ImageBitmap> {
@@ -1020,7 +1081,7 @@ export function App() {
           <section>
             <h2>Frames</h2>
             <p className="hint">
-              Photograph a corner, or just a glimpse, of a frame. That moulding is copied and mitred into a frame. The picture stays on this device. Photograph a whole frame, straight on, and the picture is fitted into the opening.
+              Photograph a corner, or just a glimpse, of a frame. The model builds a clean finished frame from that moulding, with closed corners. The picture stays on this device. Photograph a whole frame, straight on, and the picture is fitted into the opening.
             </p>
             <div className="button-row">
               <button type="button" className="primary" onClick={() => frameCameraInput.current?.click()}>

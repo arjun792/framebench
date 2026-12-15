@@ -4,7 +4,7 @@ Frame Desk is a bench tool for a framing shop. Add the customer’s picture, cho
 
 - **Pictures** are the prints a customer brings in.
 - **Mounts** are the border between the picture and the frame. Stock as many colours and textures as you like, and set the width (½″, 1″, 1½″, 2″, or any custom size).
-- **Frames** are a moulding sample, or a straight-on photo of a whole frame. A corner or a short glimpse is sent to Gemini’s image model (Nano Banana), which returns a straight length of that same moulding. The frame is then mitred on this device. The customer picture is not sent. Until an image key is added, the sample itself is mitred locally. A whole frame is fitted inside the opening. Drag the corners if that edge is off.
+- **Frames** are a moulding sample, or a straight-on photo of a whole frame. A corner or a short glimpse is sent to Gemini’s image model (Nano Banana), which builds one clean finished frame of that moulding: continuous wood, a thin fillet, and closed mitres. The customer picture is not sent. It is fitted into that frame on this device. Until an image key is added, the sample itself is drawn as one continuous length and mitred locally. A whole frame is fitted inside the opening. Drag the corners if that edge is off.
 - **Suggest a fit** picks a frame and mount from the picture’s colours. It runs in the browser.
 - The **outside size** is the picture plus the mount and the frame face, each added once per side. A liner sits inside the mount and does not change that size.
 

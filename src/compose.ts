@@ -393,16 +393,12 @@ function paintTexturedFrame(
     clipPoly(ctx, growFromCenter(side.poly, 1.25));
     ctx.translate(side.ox, side.oy);
     ctx.rotate(side.angle);
-    const tile = Math.max(t * 1.4, t * (image.width / Math.max(1, image.height)));
-    for (let px = -2; px < side.length + tile; px += tile) {
-      ctx.drawImage(image, px, 0, tile + 1, t + 1);
-    }
+    ctx.drawImage(image, -1, 0, side.length + 2, t + 1);
     const lip = ctx.createLinearGradient(0, 0, 0, t);
-    lip.addColorStop(0, 'rgba(18, 10, 6, 0.4)');
-    lip.addColorStop(0.04, 'rgba(255, 236, 214, 0.12)');
-    lip.addColorStop(0.1, 'rgba(255, 236, 214, 0)');
-    lip.addColorStop(0.9, 'rgba(0, 0, 0, 0)');
-    lip.addColorStop(1, 'rgba(12, 8, 6, 0.22)');
+    lip.addColorStop(0, 'rgba(18, 10, 6, 0.22)');
+    lip.addColorStop(0.07, 'rgba(255, 236, 214, 0.14)');
+    lip.addColorStop(0.18, 'rgba(255, 236, 214, 0)');
+    lip.addColorStop(1, 'rgba(12, 8, 6, 0)');
     ctx.fillStyle = lip;
     ctx.fillRect(-4, 0, side.length + 8, t);
     ctx.restore();

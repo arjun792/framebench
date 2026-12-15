@@ -27,19 +27,21 @@ export function clearFinishLimit(): void {
 
 /**
  * The model sees only the frame sample, even when that sample is a short glimpse.
- * It returns one straight length of that moulding. The frame itself is built here.
+ * It returns one clean finished frame. The customer picture is fitted here.
  */
 export function finishPrompt(widthIn: number, heightIn: number): string {
   const opening = openingInches(widthIn, heightIn);
   const size = opening
-    ? ` The moulding is for a picture ${opening.width} inches wide and ${opening.height} inches tall. Do not draw that picture.`
+    ? ` The opening should suit a picture that is ${opening.width} inches wide and ${opening.height} inches tall. Do not draw that picture.`
     : ' Do not draw a picture.';
   return (
     'The attached photo is only a glimpse of picture-frame moulding, such as a corner or a short length. ' +
-    'Make one straight horizontal length of that exact moulding: the same wood or colour, the same carving, and the same metal. ' +
-    'Photograph it straight from the front. The outer edge is the top of the image and the inner sight edge is the bottom. ' +
-    'Fill the image from the left edge to the right edge and from the top edge to the bottom edge. ' +
-    'No wall, no floor, no gray border, no shadow, no corner joint, no second piece, and no opening.' +
+    'Build one finished rectangular picture frame, photographed straight from the front, the way a framing shop shows a clean sample. ' +
+    'Use that exact moulding: the same wood, the same colour, and the same thin inner fillet. ' +
+    'The moulding is continuous and even on all four sides, like a real length of wood, not a repeated stamp and not a distorted join. ' +
+    'Each corner is a closed 45-degree mitre. The fillet turns the corner and meets with no gap and no overlap. ' +
+    'The frame fills the image. Outside the frame is plain white. The opening is empty and a flat warm off-white. ' +
+    'No artwork, no text, no logo, no gray panels, no drop shadow, and no second frame.' +
     size
   );
 }

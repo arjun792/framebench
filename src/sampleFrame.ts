@@ -631,6 +631,62 @@ function sampleStrip(
  * and blend the two ends so the length can repeat without a hard cut.
  * Each corner of the frame is then a mitre through that moulding.
  */
+/**
+ * A generated frame sometimes sits on a plain white or gray backdrop.
+ * The box is the frame itself, in pixel coordinates of this image.
+ */
+export function plainBackdropBox(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+): { minX: number; minY: number; maxX: number; maxY: number } | null {
+  if (width < 16 || height < 16 || pixels.length < width * height * 4) return null;
+  const band = Math.max(2, Math.round(Math.min(width, height) * 0.06));
+  const rs: number[] = [];
+  const gs: number[] = [];
+  const bs: number[] = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (x >= band && x < width - band && y >= band && y < height - band) continue;
+      const i = (y * width + x) * 4;
+      const r = pixels[i];
+      const g = pixels[i + 1];
+      const b = pixels[i + 2];
+      if (luma(r, g, b) < 150 || saturation(r, g, b) > 0.16) continue;
+      rs.push(r);
+      gs.push(g);
+      bs.push(b);
+    }
+  }
+  if (rs.length < 40) return null;
+  const bg = { r: median(rs), g: median(gs), b: median(bs) };
+  const bgL = luma(bg.r, bg.g, bg.b);
+  let minX = width;
+  let minY = height;
+  let maxX = 0;
+  let maxY = 0;
+  let count = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const r = pixels[i];
+      const g = pixels[i + 1];
+      const b = pixels[i + 2];
+      const distance = Math.hypot(r - bg.r, g - bg.g, b - bg.b);
+      const frame = distance > 36 || luma(r, g, b) < bgL - 40 || saturation(r, g, b) > 0.18;
+      if (!frame) continue;
+      count += 1;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (count < width * height * 0.08) return null;
+  if (minX < width * 0.03 && minY < height * 0.03 && maxX > width * 0.97 && maxY > height * 0.97) return null;
+  return { minX, minY, maxX, maxY };
+}
+
 /** The inner sight edge is the brighter fillet. It belongs at the bottom of a strip. */
 export function innerEdgeAtBottom(pixels: Uint8ClampedArray, width: number, height: number): boolean {
   if (width < 4 || height < 8 || pixels.length < width * height * 4) return true;

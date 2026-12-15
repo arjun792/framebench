@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_OPENING, SAMPLE_OUTER } from './presets';
-import { classifyAndExtract, finishMouldingStrip, innerEdgeAtBottom } from './sampleFrame';
+import { classifyAndExtract, finishMouldingStrip, innerEdgeAtBottom, plainBackdropBox } from './sampleFrame';
 import type { MouldingStrip } from './sampleFrame';
 import type { Quad } from './types';
 
@@ -59,6 +59,22 @@ describe('frame sample', () => {
     const tone = mean(result.strip as MouldingStrip);
     expect(Math.abs(tone.r - tone.g) + Math.abs(tone.g - tone.b)).toBeGreaterThan(18);
     expect((tone.r + tone.g + tone.b) / 3).toBeLessThan(150);
+  });
+
+  it('crops a plain backdrop and keeps the frame', () => {
+    const width = 120;
+    const height = 90;
+    const image = flat(width, height, 236, 236, 236);
+    fillRect(image.data, width, 18, 14, 102, 76, [92, 36, 28]);
+    fillRect(image.data, width, 34, 28, 86, 62, [236, 230, 220]);
+    const box = plainBackdropBox(image.data, width, height);
+    expect(box).not.toBeNull();
+    expect(box?.minX).toBeGreaterThan(8);
+    expect(box?.minY).toBeGreaterThan(6);
+    expect(box?.maxX).toBeLessThan(112);
+    expect(box?.maxY).toBeLessThan(84);
+    const full = flat(40, 30, 90, 40, 28);
+    expect(plainBackdropBox(full.data, 40, 30)).toBeNull();
   });
 
   it('keeps the brighter fillet at the bottom of a moulding length', () => {
