@@ -4,13 +4,17 @@ import type { StageLayout } from './compose';
 import {
   StorageFullError,
   deleteAsset,
+  deleteFinish,
   deleteJob,
   loadAssets,
+  loadFinish,
   loadJobs,
   saveAsset,
+  saveFinish,
   saveJob,
   storageIsPersistent,
 } from './db';
+import { postFrameSample } from './finishClient';
 import { applyCorner, aspectMismatch, clampNumber, outsideSize } from './geometry';
 import { downloadName, formatCm, formatInches, formatPair } from './format';
 import { imageErrorMessage, imageFromBytes, imageFromFile, pixelsFromBlob, readFrameSample } from './images';
@@ -39,12 +43,19 @@ import type { AssetKind, DeskSettings, Quad, StoredAsset, StoredJob } from './ty
 
 type StudyMode = 'plain' | 'photo' | 'wrap' | 'unread';
 
+type ModelNote = 'unavailable' | 'failed' | null;
+
 type FrameStudy = {
-  /** What the sample is: a corner wraps, a whole frame is fitted. */
+  /** What the sample is: a corner wraps, a whole frame is fitted. A generated frame is photo. */
   auto: Exclude<StudyMode, 'plain'>;
   /** The choice on screen. Fit-inside or wrap can override auto until the sample is chosen again. */
   mode: Exclude<StudyMode, 'plain'>;
   texture: ImageBitmap | null;
+  /** Straight-on frame made from the moulding sample. The customer picture is not in this bitmap. */
+  finished: ImageBitmap | null;
+  /** Photo mode shows the generated frame when this is set. */
+  useFinished: boolean;
+  modelNote: ModelNote;
   quad: Quad | null;
   confidence: number;
   arms: number;
@@ -71,6 +82,7 @@ export function App() {
   const [studyTick, setStudyTick] = useState(0);
   const [studyMode, setStudyMode] = useState<StudyMode>('plain');
   const [studyFor, setStudyFor] = useState<string | null>(null);
+  const [madeFrame, setMadeFrame] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const baseRef = useRef<HTMLCanvasElement>(null);
@@ -122,7 +134,8 @@ export function App() {
       : sanitizeColor(desk.customMount, DEFAULT_SETTINGS.customMount);
 
   const uploadedFrame = framePhoto ?? moulding;
-  const photoMode = studyMode === 'photo' && studyFor === framePhoto?.id;
+  const photoMode =
+    studyMode === 'photo' && studyFor === uploadedFrame?.id && (uploadedFrame?.kind === 'frame-photo' || madeFrame);
   const wrapMode = studyMode === 'wrap' && studyFor === uploadedFrame?.id;
   const frameInches =
     desk.frameId === NO_FRAME_ID || photoMode || (studyMode === 'unread' && studyFor === uploadedFrame?.id)
@@ -146,7 +159,10 @@ export function App() {
       urlsNow.clear();
       for (const bitmap of bitmapsNow.values()) bitmap.close();
       bitmapsNow.clear();
-      for (const study of studiesNow.values()) study.texture?.close();
+      for (const study of studiesNow.values()) {
+        study.texture?.close();
+        study.finished?.close();
+      }
       studiesNow.clear();
     };
   }, []);
@@ -199,7 +215,7 @@ export function App() {
         storedAssets.find(
           (asset) => asset.id === next.frameId && (asset.kind === 'frame-photo' || asset.kind === 'moulding'),
         );
-      if (selected) void studyFrame(selected);
+      if (selected) void studyFrame(selected, undefined, { width: next.artWidthIn, height: next.artHeightIn });
     })();
     return () => {
       cancel = true;
@@ -268,7 +284,12 @@ export function App() {
     const mountImage = mountAsset ? await bitmapFor(mountAsset) : null;
     const study = uploadedFrame ? studies.current.get(uploadedFrame.id) : undefined;
     const asPhoto = study?.mode === 'photo';
-    const photo = asPhoto && framePhoto ? await bitmapFor(framePhoto) : null;
+    const photo =
+      asPhoto && study?.useFinished && study.finished
+        ? study.finished
+        : asPhoto && framePhoto
+          ? await bitmapFor(framePhoto)
+          : null;
     const mouldingImage =
       study?.mode === 'wrap' && study.texture
         ? study.texture
@@ -312,14 +333,25 @@ export function App() {
   function applyStudy(asset: StoredAsset, study: FrameStudy, bump: boolean) {
     setStudyMode(study.mode);
     setStudyFor(asset.id);
+    setMadeFrame(study.useFinished);
     if (study.mode === 'photo') {
       setBoth(study.quad ?? defaultOpening());
       setConfidence(study.confidence);
-      setStatus(
-        study.confidence >= 0.45
-          ? 'Opening found. Drag a corner if it sits off the inner edge.'
-          : 'Drag the four corners onto the inside edge of the frame.',
-      );
+      if (study.useFinished) {
+        setStatus(
+          'A finished frame was made from your sample, with the same design. The picture stayed on this device. Drag a corner if it does not meet the inner edge.',
+        );
+      } else if (study.modelNote === 'unavailable') {
+        setStatus('A finished frame needs a Gemini image key. The picture is fitted into this photo for now.');
+      } else if (study.modelNote === 'failed') {
+        setStatus('The model could not finish this sample. The picture is fitted into this photo for now.');
+      } else {
+        setStatus(
+          study.confidence >= 0.45
+            ? 'Opening found. Drag a corner if it sits off the inner edge.'
+            : 'Drag the four corners onto the inside edge of the frame.',
+        );
+      }
     } else if (study.mode === 'wrap') {
       setBoth(null);
       setConfidence(null);
@@ -333,11 +365,19 @@ export function App() {
         }));
       }
       const width = formatInches(face);
-      setStatus(
-        study.arms >= 2
-          ? `This is a corner sample, so the picture is framed with it. The corners are mitred. The frame face is ${width}.`
-          : `The picture is framed with this sample. The frame face is ${width}.`,
-      );
+      if (study.modelNote === 'unavailable') {
+        setStatus(
+          `This sample is mitred on this device until a Gemini image key is added. The frame face is ${width}.`,
+        );
+      } else if (study.modelNote === 'failed') {
+        setStatus(`The model could not finish this sample, so the corners are mitred on this device. The frame face is ${width}.`);
+      } else if (study.arms >= 2) {
+        setStatus(
+          `This is a corner sample, so the picture is framed with it. The corners are mitred. The frame face is ${width}.`,
+        );
+      } else {
+        setStatus(`The picture is framed with this sample. The frame face is ${width}.`);
+      }
     } else {
       setBoth(null);
       setConfidence(null);
@@ -349,6 +389,7 @@ export function App() {
   function storeStudy(id: string, study: FrameStudy) {
     const previous = studies.current.get(id);
     if (previous?.texture && previous.texture !== study.texture) previous.texture.close();
+    if (previous?.finished && previous.finished !== study.finished) previous.finished.close();
     studies.current.set(id, study);
   }
 
@@ -372,42 +413,148 @@ export function App() {
       auto,
       mode,
       texture: mode === 'unread' && auto === 'unread' ? null : read.texture,
+      finished: null,
+      useFinished: false,
+      modelNote: null,
       quad: read.quad ?? (mode === 'photo' ? defaultOpening() : null),
       confidence: read.confidence,
       arms: read.mode === 'texture' ? 0 : read.arms,
     };
   }
 
-  async function studyFrame(asset: StoredAsset, forced?: 'photo' | 'wrap') {
+  async function studyFromGenerated(blob: Blob, texture: ImageBitmap | null, arms: number): Promise<FrameStudy> {
+    const finished = await createImageBitmap(blob);
+    let quad: Quad | null = null;
+    let confidence = 0;
+    try {
+      const opening = await readFrameSample(blob);
+      opening.texture?.close();
+      quad = opening.quad;
+      confidence = opening.confidence;
+    } catch {
+      quad = null;
+    }
+    return {
+      auto: 'photo',
+      mode: 'photo',
+      texture,
+      finished,
+      useFinished: true,
+      modelNote: null,
+      quad: quad ?? defaultOpening(),
+      confidence,
+      arms,
+    };
+  }
+
+  async function studyFrame(
+    asset: StoredAsset,
+    forced?: 'photo' | 'wrap' | 'model',
+    opening?: { width: number; height: number },
+  ) {
     const token = ++detectToken.current;
     const cached = studies.current.get(asset.id);
     if (cached && !forced) {
-      const next = cached.mode === cached.auto ? cached : { ...cached, mode: cached.auto };
+      const mode = cached.auto;
+      const next =
+        cached.mode === mode
+          ? cached
+          : {
+              ...cached,
+              mode,
+              useFinished: mode === 'photo' && cached.finished !== null,
+            };
       if (next !== cached) storeStudy(asset.id, next);
       applyStudy(asset, next, false);
       return;
     }
     if (cached?.texture && forced === 'wrap' && cached.auto !== 'unread') {
-      const next = { ...cached, mode: 'wrap' as const };
+      const next = { ...cached, mode: 'wrap' as const, useFinished: false };
       storeStudy(asset.id, next);
       applyStudy(asset, next, true);
       return;
     }
-    if (cached?.quad && forced === 'photo') {
-      const next = { ...cached, mode: 'photo' as const };
+    if (forced === 'photo' && cached && cached.auto !== 'unread' && (cached.quad || cached.finished)) {
+      const useFinished = cached.auto === 'photo' && cached.finished !== null;
+      const next = { ...cached, mode: 'photo' as const, useFinished };
       storeStudy(asset.id, next);
       applyStudy(asset, next, false);
       return;
     }
     setBusy(true);
-    setStatus('Reading the frame sample…');
+    setStatus(forced === 'model' ? 'Making a finished frame from your sample. The picture stays on this device.' : 'Reading the frame sample…');
     try {
+      if (forced !== 'model' && asset.id !== SAMPLE_FRAME_ID) {
+        const saved = await loadFinish(asset.id);
+        if (token !== detectToken.current) return;
+        if (saved) {
+          try {
+            const decoded = await imageFromBytes(new Uint8Array(await saved.blob.arrayBuffer()), 'Finished frame');
+            if (token !== detectToken.current) return;
+            const study = await studyFromGenerated(decoded.blob, cached?.texture ?? null, cached?.arms ?? 0);
+            if (token !== detectToken.current) {
+              study.finished?.close();
+              return;
+            }
+            storeStudy(asset.id, study);
+            applyStudy(asset, study, false);
+            return;
+          } catch {
+            await deleteFinish(asset.id).catch(() => undefined);
+          }
+        }
+      }
+
       const read = await readFrameSample(asset.blob);
       if (token !== detectToken.current) {
         read.texture?.close();
         return;
       }
-      const study = studyFromRead(read, forced);
+      const tryModel =
+        asset.id !== SAMPLE_FRAME_ID &&
+        (forced === 'model' ||
+          (!forced && asset.kind === 'frame-photo' && (read.mode === 'corner' || read.mode === 'texture')));
+      if (tryModel) {
+        setStatus('Making a finished frame from your sample. The picture stays on this device.');
+        const width = opening?.width ?? deskRef.current.artWidthIn;
+        const height = opening?.height ?? deskRef.current.artHeightIn;
+        const posted = await postFrameSample(asset.blob, width, height);
+        if (token !== detectToken.current) {
+          read.texture?.close();
+          return;
+        }
+        if (posted.ok) {
+          try {
+            const decoded = await imageFromBytes(posted.bytes, 'Finished frame');
+            const study = await studyFromGenerated(
+              decoded.blob,
+              read.texture,
+              read.mode === 'texture' ? 0 : read.arms,
+            );
+            if (token !== detectToken.current) {
+              study.finished?.close();
+              study.texture?.close();
+              return;
+            }
+            try {
+              await saveFinish({ id: asset.id, blob: decoded.blob, createdAt: Date.now() });
+            } catch {
+              /* The preview still uses the frame for this visit. */
+            }
+            storeStudy(asset.id, study);
+            applyStudy(asset, study, false);
+            return;
+          } catch {
+            /* The local mitre still frames the sample. */
+          }
+        }
+        const study = studyFromRead(read);
+        study.modelNote = posted.ok ? 'failed' : posted.reason === 'unavailable' ? 'unavailable' : 'failed';
+        storeStudy(asset.id, study);
+        applyStudy(asset, study, study.mode === 'wrap');
+        return;
+      }
+      const study = studyFromRead(read, forced === 'model' ? undefined : forced);
       storeStudy(asset.id, study);
       applyStudy(asset, study, study.mode === 'wrap');
     } catch {
@@ -503,10 +650,12 @@ export function App() {
     bitmaps.current.delete(id);
     const study = studies.current.get(id);
     study?.texture?.close();
+    study?.finished?.close();
     studies.current.delete(id);
     if (studyFor === id) {
       setStudyMode('plain');
       setStudyFor(null);
+      setMadeFrame(false);
     }
     setAssets((current) => current.filter((asset) => asset.id !== id));
     setDesk((current) => ({
@@ -842,7 +991,7 @@ export function App() {
           <section>
             <h2>Frames</h2>
             <p className="hint">
-              Photograph a corner of a frame and the picture is framed with that sample. Photograph a whole frame, straight on, and the picture is fitted into the opening.
+              Photograph a corner of a frame. That sample is used to make a finished frame of the same design. The picture stays on this device. Photograph a whole frame, straight on, and the picture is fitted into the opening.
             </p>
             <div className="button-row">
               <button type="button" className="primary" onClick={() => frameCameraInput.current?.click()}>
@@ -1241,6 +1390,16 @@ export function App() {
                   type="button"
                   className="ghost"
                   disabled={busy}
+                  onClick={() => void studyFrame(uploadedFrame, 'model')}
+                >
+                  Make a finished frame
+                </button>
+              )}
+              {wrapMode && uploadedFrame && (
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={busy}
                   onClick={() => void studyFrame(uploadedFrame, 'photo')}
                 >
                   Fit inside the opening instead
@@ -1253,24 +1412,36 @@ export function App() {
             <section>
               <h2>Frame photo</h2>
               <p className="hint">
-                {confidence !== null && confidence < 0.45
-                  ? 'The opening is uncertain. Drag the corners onto the inner edge.'
-                  : 'Drag a corner if the picture does not meet the inner edge.'}
+                {madeFrame
+                  ? 'A finished frame was made from the sample. The picture was not sent. Drag a corner if it does not meet the inner edge.'
+                  : confidence !== null && confidence < 0.45
+                    ? 'The opening is uncertain. Drag the corners onto the inner edge.'
+                    : 'Drag a corner if the picture does not meet the inner edge.'}
               </p>
-              <button
-                type="button"
-                className="ghost"
-                disabled={busy || !framePhoto}
-                onClick={() => framePhoto && void studyFrame(framePhoto, 'photo')}
-              >
-                Find the opening again
-              </button>
-              {framePhoto && (
+              {madeFrame && uploadedFrame && (
                 <button
                   type="button"
                   className="ghost"
                   disabled={busy}
-                  onClick={() => void studyFrame(framePhoto, 'wrap')}
+                  onClick={() => void studyFrame(uploadedFrame, 'model')}
+                >
+                  Make the frame again
+                </button>
+              )}
+              <button
+                type="button"
+                className="ghost"
+                disabled={busy || !uploadedFrame}
+                onClick={() => uploadedFrame && void studyFrame(uploadedFrame, 'photo')}
+              >
+                Find the opening again
+              </button>
+              {uploadedFrame && (
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={busy}
+                  onClick={() => void studyFrame(uploadedFrame, 'wrap')}
                 >
                   Wrap this sample around the picture
                 </button>

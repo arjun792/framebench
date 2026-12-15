@@ -4,11 +4,11 @@ Frame Desk is a bench tool for a framing shop. Add the customer’s picture, cho
 
 - **Pictures** are the prints a customer brings in.
 - **Mounts** are the border between the picture and the frame. Stock as many colours and textures as you like, and set the width (½″, 1″, 1½″, 2″, or any custom size).
-- **Frames** are a moulding sample wrapped around the picture, or a straight-on photo of a whole frame. A corner or edge sample is wrapped around the picture on this device. A whole frame is fitted inside the opening. Drag the corners if that edge is off.
+- **Frames** are a moulding sample, or a straight-on photo of a whole frame. A corner sample is sent to Gemini’s image model (Nano Banana), which builds a finished frame of the same design. The customer picture is not sent. It is fitted into that frame on this device. Until an image key is added, the sample is mitred locally. A whole frame is fitted inside the opening. Drag the corners if that edge is off.
 - **Suggest a fit** picks a frame and mount from the picture’s colours. It runs in the browser.
 - The **outside size** is the picture plus the mount and the frame face, each added once per side. A liner sits inside the mount and does not change that size.
 
-Pictures, frames, mounts, and saved jobs stay in this browser on this device. They are not uploaded. Export the library if you want a private backup file.
+Pictures stay in this browser on this device. They are not uploaded. A photographed frame sample is sent only when making a finished frame from that sample. Export the library if you want a private backup file. The image key is `GEMINI_API_KEY`, read on the server. Add it under Apps, App Secrets. Create the key in Google AI Studio for Gemini image generation.
 
 ## Run it locally
 
@@ -18,4 +18,4 @@ npm test
 npm run dev
 ```
 
-Open the address Vite prints. `npm run build` typechecks and writes the production site to `dist`.
+Open the address Next prints. `npm run build` typechecks and builds the app. `npm start` serves it.
