@@ -27,7 +27,8 @@ import { postEraseSample, postFrameSample } from './finishClient';
 import { applyCorner, aspectMismatch, clampNumber, outsideSize } from './geometry';
 import { innerEdgeAtBottom, plainBackdropBox } from './sampleFrame';
 import { downloadName, formatCm, formatInches, formatPair } from './format';
-import { imageErrorMessage, imageFromBytes, pixelsFromBlob, pngFromErased, readFrameSample } from './images';
+import { imageErrorMessage, imageFromBytes, mouldingSamplePng, pixelsFromBlob, pngFromErased, readFrameSample } from './images';
+import type { DecodedImage } from './images';
 import type { FrameSampleRead } from './images';
 import {
   ART_PRESETS,
@@ -53,7 +54,7 @@ import type { AssetKind, DeskSettings, Quad, StoredAsset, StoredJob } from './ty
 
 type StudyMode = 'plain' | 'photo' | 'wrap' | 'unread';
 
-type ModelNote = 'unavailable' | 'failed' | 'built' | null;
+type ModelNote = 'unavailable' | 'failed' | 'built' | 'device' | null;
 
 type FrameStudy = {
   /** What the sample is: a corner wraps, a whole frame is fitted. A generated frame is photo. */
@@ -110,9 +111,6 @@ export function App() {
   const deskRef = useRef(desk);
   deskRef.current = desk;
   const pictureInput = useRef<HTMLInputElement>(null);
-  const mouldingInput = useRef<HTMLInputElement>(null);
-  const framePhotoInput = useRef<HTMLInputElement>(null);
-  const frameCameraInput = useRef<HTMLInputElement>(null);
   const mountInput = useRef<HTMLInputElement>(null);
   const importInput = useRef<HTMLInputElement>(null);
 
@@ -394,6 +392,12 @@ export function App() {
         );
       } else if (study.modelNote === 'failed') {
         setStatus(`The model could not finish this sample, so the corners are mitred on this device. The frame face is ${width}.`);
+      } else if (study.modelNote === 'device' && study.arms >= 2) {
+        setStatus(
+          `The background was cleaned on this device. This moulding is mitred around the picture. The frame face is ${width}.`,
+        );
+      } else if (study.modelNote === 'device') {
+        setStatus(`The background was cleaned on this device. This moulding is on the picture. The frame face is ${width}.`);
       } else if (study.arms >= 2) {
         setStatus(
           `Gemini erased the background. This moulding is mitred around the picture. The frame face is ${width}.`,
@@ -556,6 +560,7 @@ export function App() {
     asset: StoredAsset,
     forced?: 'photo' | 'wrap' | 'model',
     opening?: { width: number; height: number },
+    cleanedOnDevice = false,
   ) {
     const token = ++detectToken.current;
     const cached = studies.current.get(asset.id);
@@ -662,6 +667,7 @@ export function App() {
         return;
       }
       const study = studyFromRead(read, forced === 'model' ? undefined : forced);
+      if (cleanedOnDevice) study.modelNote = 'device';
       storeStudy(asset.id, study);
       applyStudy(asset, study, study.mode === 'wrap');
     } catch {
@@ -691,25 +697,22 @@ export function App() {
     setStudyTick((tick) => tick + 1);
   }
 
-  async function erasedMoulding(bytes: Uint8Array, name: string) {
+  async function erasedMoulding(bytes: Uint8Array, name: string): Promise<{ image: DecodedImage; onDevice: boolean }> {
     const scaled = await imageFromBytes(bytes, name);
     const posted = isDeviceApp() ? await eraseOnDevice(scaled.blob) : await postEraseSample(scaled.blob);
-    if (!posted.ok) {
-      setStatus(
-        posted.reason === 'unavailable'
-          ? 'Erasing the background needs a Gemini image key. Add it under Apps, then upload the frame again. The picture stayed on this device.'
-          : posted.reason === 'limited'
-            ? 'Gemini is busy. Wait a minute, then upload the frame again. The picture stayed on this device.'
-            : 'Gemini could not erase that background. Upload the frame again. The picture stayed on this device.',
-      );
-      return null;
+    if (posted.ok) {
+      const cut = await pngFromErased(posted.bytes, name);
+      if (cut) return { image: cut, onDevice: false };
     }
-    const cut = await pngFromErased(posted.bytes, name);
-    if (!cut) {
-      setStatus('Gemini did not leave only the frame. Photograph the moulding so it is the main object, then upload it again.');
-      return null;
-    }
-    return cut;
+    const reason = posted.ok ? 'failed' : posted.reason;
+    setStatus(
+      reason === 'unavailable'
+        ? 'Gemini has no image key yet, so the background is being cleaned on this device. The picture stayed here.'
+        : reason === 'limited'
+          ? 'Gemini is busy, so the background is being cleaned on this device. The picture stayed here.'
+          : 'Gemini did not return a cutout, so the background is being cleaned on this device. The picture stayed here.',
+    );
+    return { image: await mouldingSamplePng(bytes, name), onDevice: true };
   }
 
   async function addFiles(kind: AssetKind, list: File[]) {
@@ -727,18 +730,15 @@ export function App() {
     }
     let added = 0;
     let skipped = incoming.length - batch.length;
+    let cleanedOnDevice = false;
     const created: StoredAsset[] = [];
     for (const file of batch) {
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const image =
-          kind === 'moulding' || kind === 'frame-photo'
-            ? await erasedMoulding(bytes, file.name)
-            : await imageFromBytes(bytes, file.name);
-        if (!image) {
-          skipped += 1;
-          continue;
-        }
+        const prepared =
+          kind === 'moulding' || kind === 'frame-photo' ? await erasedMoulding(bytes, file.name) : null;
+        const image = prepared ? prepared.image : await imageFromBytes(bytes, file.name);
+        if (created.length === 0) cleanedOnDevice = prepared?.onDevice ?? false;
         const asset: StoredAsset = {
           id: newId(),
           kind,
@@ -763,7 +763,7 @@ export function App() {
       if (kind === 'mount') patch({ mountId: first.id });
       if (kind === 'moulding' || kind === 'frame-photo') {
         patch({ frameId: first.id });
-        await studyFrame(first);
+        await studyFrame(first, undefined, undefined, cleanedOnDevice);
       } else if (skipped === 0) {
         setStatus(added === 1 ? `Added ${first.name}.` : `Added ${added} photos.`);
       }
@@ -1133,16 +1133,45 @@ export function App() {
               Photograph a corner, or just a glimpse, of a frame. Gemini erases the background first, then that moulding is mitred around the picture. The picture stays on this device. Photograph a whole frame, straight on, and the picture is fitted into the opening.
             </p>
             <div className="button-row">
-              <button type="button" className="primary" onClick={() => frameCameraInput.current?.click()}>
+              <label className="primary file-button">
                 Photograph a frame
-              </button>
-              <button type="button" className="ghost" onClick={() => framePhotoInput.current?.click()}>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={(event) => {
+                    const files = [...(event.target.files ?? [])];
+                    event.target.value = '';
+                    if (files.length > 0) void addFiles('frame-photo', files);
+                  }}
+                />
+              </label>
+              <label className="ghost file-button">
                 Upload frame photo
-              </button>
-              <button type="button" className="ghost" onClick={() => mouldingInput.current?.click()}>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                  onChange={(event) => {
+                    const files = [...(event.target.files ?? [])];
+                    event.target.value = '';
+                    if (files.length > 0) void addFiles('frame-photo', files);
+                  }}
+                />
+              </label>
+              <label className="ghost file-button">
                 Add moulding
-              </button>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                  onChange={(event) => {
+                    const files = [...(event.target.files ?? [])];
+                    event.target.value = '';
+                    if (files.length > 0) void addFiles('moulding', files);
+                  }}
+                />
+              </label>
             </div>
+            <p className="status">{status}</p>
             <div className="tiles">
               {frames.map((item) => (
                 <button
@@ -1684,41 +1713,6 @@ export function App() {
         tabIndex={-1}
         onChange={(event) => {
           void addFiles('picture', [...(event.target.files ?? [])]);
-          event.target.value = '';
-        }}
-      />
-      <input
-        ref={mouldingInput}
-        className="visually-hidden"
-        type="file"
-        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-        multiple
-        tabIndex={-1}
-        onChange={(event) => {
-          void addFiles('moulding', [...(event.target.files ?? [])]);
-          event.target.value = '';
-        }}
-      />
-      <input
-        ref={framePhotoInput}
-        className="visually-hidden"
-        type="file"
-        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-        tabIndex={-1}
-        onChange={(event) => {
-          void addFiles('frame-photo', [...(event.target.files ?? [])]);
-          event.target.value = '';
-        }}
-      />
-      <input
-        ref={frameCameraInput}
-        className="visually-hidden"
-        type="file"
-        accept="image/*"
-        capture="environment"
-        tabIndex={-1}
-        onChange={(event) => {
-          void addFiles('frame-photo', [...(event.target.files ?? [])]);
           event.target.value = '';
         }}
       />

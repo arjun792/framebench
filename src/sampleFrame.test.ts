@@ -271,6 +271,18 @@ describe('frame sample', () => {
     expect(magenta).toBe(0);
   });
 
+  it('drops a flat white backdrop from a returned frame photo', () => {
+    const width = 48;
+    const height = 36;
+    const image = flat(width, height, 248, 248, 248);
+    fillRect(image.data, width, 10, 8, 38, 28, [120, 72, 48]);
+    const cut = isolateMoulding(image.data, width, height);
+    expect(cut).not.toBeNull();
+    const kept = cut as { width: number; height: number; data: Uint8ClampedArray };
+    expect(kept.width).toBeLessThan(width);
+    expect(kept.height).toBeLessThan(height);
+  });
+
   it('does not invent a cutout when the backdrop is still there', () => {
     const image = flat(20, 16, 214, 210, 202);
     expect(isolateMoulding(image.data, image.width, image.height)).toBeNull();

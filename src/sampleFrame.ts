@@ -127,8 +127,13 @@ export function isolateMoulding(
   if (width < 2 || height < 2 || pixels.length < width * height * 4) return null;
   if (subjectLooksCutOut(pixels, width, height)) return cropVisible(pixels, width, height);
   const keyed = keyMagenta(pixels, width, height);
-  if (!keyed || !subjectLooksCutOut(keyed, width, height)) return null;
-  return cropVisible(keyed, width, height);
+  if (keyed && subjectLooksCutOut(keyed, width, height)) return cropVisible(keyed, width, height);
+  const flooded = removeSampleBackground(pixels, width, height);
+  const opened =
+    subjectLooksCutOut(flooded.data, flooded.width, flooded.height) ||
+    flooded.width < width - 1 ||
+    flooded.height < height - 1;
+  return opened ? flooded : null;
 }
 
 function subjectLooksCutOut(pixels: Uint8ClampedArray, width: number, height: number): boolean {
