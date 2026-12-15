@@ -1,0 +1,3 @@
+U^2-Net (u2netp) separates a frame sample from its backdrop. It runs on this device.
+Copyright Xuebin Qin and the U^2-Net authors. Licensed under the Apache License, Version 2.0.
+The weights are the public u2netp file published with rembg.

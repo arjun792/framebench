@@ -195,6 +195,41 @@ describe('frame sample', () => {
     expect(bottom).toBeGreaterThan(top + 12);
   });
 
+  it('keeps a pale moulding face instead of treating it as the wall', () => {
+    const width = 48;
+    const height = 20;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const gold = y >= height - 4;
+        data[i] = gold ? 210 : 196;
+        data[i + 1] = gold ? 158 : 200;
+        data[i + 2] = gold ? 64 : 206;
+        data[i + 3] = 255;
+      }
+    }
+    const finished = finishMouldingStrip({ width, height, data });
+    let blue = 0;
+    for (let x = 0; x < finished.width; x++) blue += finished.data[(6 * finished.width + x) * 4 + 2];
+    expect(blue / finished.width).toBeGreaterThan(150);
+  });
+
+  it('frames a moulding whose backdrop was already erased', () => {
+    const image = paintChevron(240, 200);
+    for (let i = 0; i < image.width * image.height; i++) {
+      const offset = i * 4;
+      const wall = image.data[offset] > 180 && image.data[offset + 2] > 160;
+      if (wall) image.data[offset + 3] = 0;
+    }
+    const result = classifyAndExtract(image.data, image.width, image.height);
+    expect(result.mode).toBe('corner');
+    expect(result.strip).not.toBeNull();
+    const tone = mean(result.strip as MouldingStrip);
+    expect(tone.r).toBeGreaterThan(tone.b + 20);
+    expect((tone.r + tone.g + tone.b) / 3).toBeLessThan(180);
+  });
+
   it('uses a full-bleed close-up as moulding texture', () => {
     const image = flat(80, 60, 140, 36, 28);
     const result = classifyAndExtract(image.data, image.width, image.height);

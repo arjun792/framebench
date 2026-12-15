@@ -1,5 +1,6 @@
 import { MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, MAX_IMAGE_PIXELS } from './presets';
 import { classifyAndExtract, removeSampleBackground } from './sampleFrame';
+import { eraseSubjectBackground } from './subjectCutout';
 import type { FrameColors } from './sampleFrame';
 import { sanitizeColor, sanitizeName, sniffImage } from './sanitize';
 import type { Quad } from './types';
@@ -42,7 +43,9 @@ export async function mouldingSamplePng(bytes: Uint8Array, rawName: string): Pro
     if (!ctx) throw new Error('unreadable');
     ctx.drawImage(bitmap, 0, 0, width, height);
     const source = ctx.getImageData(0, 0, width, height);
-    const cut = removeSampleBackground(source.data, width, height);
+    const cut =
+      (await eraseSubjectBackground(source.data, width, height)) ??
+      removeSampleBackground(source.data, width, height);
     canvas.width = cut.width;
     canvas.height = cut.height;
     const next = canvas.getContext('2d');

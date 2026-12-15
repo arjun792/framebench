@@ -395,15 +395,15 @@ export function App() {
         setStatus(`The model could not finish this sample, so the corners are mitred on this device. The frame face is ${width}.`);
       } else if (study.arms >= 2) {
         setStatus(
-          `This is a corner sample, so the picture is framed with it. The corners are mitred. The frame face is ${width}.`,
+          `Background erased. This corner is mitred around the picture. The frame face is ${width}.`,
         );
       } else {
-        setStatus(`The picture is framed with this sample. The frame face is ${width}.`);
+        setStatus(`Background erased. The picture is framed with this sample. The frame face is ${width}.`);
       }
     } else {
       setBoth(null);
       setConfidence(null);
-      setStatus('Could not see a frame in that photo. Use a plain wall behind the sample.');
+      setStatus('Could not see a frame in that photo. Photograph the moulding so the frame is the main object.');
     }
     setStudyTick((tick) => tick + 1);
   }
@@ -700,6 +700,7 @@ export function App() {
     }
     const batch = incoming.slice(0, room);
     setBusy(true);
+    if (kind === 'moulding' || kind === 'frame-photo') setStatus('Erasing the background…');
     let added = 0;
     let skipped = incoming.length - batch.length;
     const created: StoredAsset[] = [];
@@ -735,7 +736,6 @@ export function App() {
       if (kind === 'moulding' || kind === 'frame-photo') {
         patch({ frameId: first.id });
         await studyFrame(first);
-        setStatus('Background removed. The moulding is on the preview.');
       } else if (skipped === 0) {
         setStatus(added === 1 ? `Added ${first.name}.` : `Added ${added} photos.`);
       }

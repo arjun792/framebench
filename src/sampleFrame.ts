@@ -48,20 +48,21 @@ export function classifyAndExtract(
   };
   if (width < 16 || height < 16 || pixels.length < width * height * 4) return empty;
 
-  const bg = estimateBackground(pixels, width, height);
+  const cleared = transparentFraction(pixels, width, height) > 0.08;
+  const bg = cleared ? { color: { r: 236, g: 236, b: 236 }, count: 1 } : estimateBackground(pixels, width, height);
   if (!bg) {
     const flat = flatness(pixels, width, height);
     if (flat.std < 14 && flat.saturation < 0.16) return empty;
     return { ...empty, mode: 'texture' };
   }
 
-  let mask = buildMask(pixels, width, height, bg.color, 48);
+  let mask = cleared ? opaqueMask(pixels, width, height) : buildMask(pixels, width, height, bg.color, 48);
   let ratio = coverage(mask);
-  if (ratio < 0.05) {
+  if (!cleared && ratio < 0.05) {
     mask = buildMask(pixels, width, height, bg.color, 30);
     ratio = coverage(mask);
   }
-  if (ratio > 0.8) {
+  if (!cleared && ratio > 0.8) {
     mask = buildMask(pixels, width, height, bg.color, 72);
     ratio = coverage(mask);
   }
@@ -94,7 +95,7 @@ export function classifyAndExtract(
     };
   }
 
-  if (ratio > 0.86) return { ...empty, mode: 'texture', colors };
+  if (ratio > 0.86 && !(cleared && unwrapped.strip)) return { ...empty, mode: 'texture', colors };
   return {
     mode: 'corner',
     quad: detected.quad,
@@ -103,6 +104,19 @@ export function classifyAndExtract(
     colors,
     arms: unwrapped.arms,
   };
+}
+
+function transparentFraction(pixels: Uint8ClampedArray, width: number, height: number): number {
+  let clear = 0;
+  const count = width * height;
+  for (let i = 0; i < count; i++) if (pixels[i * 4 + 3] < 16) clear += 1;
+  return clear / Math.max(1, count);
+}
+
+function opaqueMask(pixels: Uint8ClampedArray, width: number, height: number): Uint8Array {
+  const mask = new Uint8Array(width * height);
+  for (let i = 0; i < mask.length; i++) if (pixels[i * 4 + 3] >= 16) mask[i] = 1;
+  return mask;
 }
 
 function coverage(mask: Uint8Array): number {
@@ -849,12 +863,33 @@ export function finishMouldingStrip(strip: MouldingStrip): MouldingStrip {
   if (width < 8 || height < 8 || data.length !== width * height * 4) return strip;
   const wall = wallMask(data, width, height);
   const cropped = cropToMoulding(data, wall, width, height);
-  const filled = fillWallPixels(cropped.data, cropped.wall, cropped.width, cropped.height);
+  const filled = paleFace(cropped.wall, cropped.width, cropped.height)
+    ? cropped.data
+    : fillWallPixels(cropped.data, cropped.wall, cropped.width, cropped.height);
   return {
     width: cropped.width,
     height: cropped.height,
     data: blendEnds(filled, cropped.width, cropped.height),
   };
+}
+
+/** A light strip with colour only in a thin edge band is the moulding face, not a wall. */
+function paleFace(wall: Uint8Array, width: number, height: number): boolean {
+  let first = -1;
+  let last = -1;
+  let rows = 0;
+  for (let y = 0; y < height; y++) {
+    let colored = false;
+    for (let x = 0; x < width; x++) if (!wall[y * width + x]) colored = true;
+    if (!colored) continue;
+    rows += 1;
+    if (first < 0) first = y;
+    last = y;
+  }
+  if (rows === 0) return true;
+  const band = last - first + 1;
+  const onEdge = first <= 1 || last >= height - 2;
+  return onEdge && band <= Math.max(4, height * 0.35) && rows <= band;
 }
 
 function wallMask(data: Uint8ClampedArray, width: number, height: number): Uint8Array {
@@ -1200,6 +1235,12 @@ function sampleBilinear(
   const i10 = (y0 * width + x1) * 4;
   const i01 = (y1 * width + x0) * 4;
   const i11 = (y1 * width + x1) * 4;
+  const alpha =
+    pixels[i00 + 3] * (1 - tx) * (1 - ty) +
+    pixels[i10 + 3] * tx * (1 - ty) +
+    pixels[i01 + 3] * (1 - tx) * ty +
+    pixels[i11 + 3] * tx * ty;
+  if (alpha < 16) return null;
   const mix = (channel: number) => {
     const top = pixels[i00 + channel] * (1 - tx) + pixels[i10 + channel] * tx;
     const bot = pixels[i01 + channel] * (1 - tx) + pixels[i11 + channel] * tx;

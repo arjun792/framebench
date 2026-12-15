@@ -393,7 +393,9 @@ function paintTexturedFrame(
     clipPoly(ctx, growFromCenter(side.poly, 1.25));
     ctx.translate(side.ox, side.oy);
     ctx.rotate(side.angle);
-    ctx.drawImage(image, -1, 0, side.length + 2, t + 1);
+    const srcX = image.width * 0.2;
+    const srcW = Math.max(1, image.width * 0.6);
+    ctx.drawImage(image, srcX, 0, srcW, image.height, -1, 0, side.length + 2, t + 1);
     const lip = ctx.createLinearGradient(0, 0, 0, t);
     lip.addColorStop(0, 'rgba(18, 10, 6, 0.22)');
     lip.addColorStop(0.07, 'rgba(255, 236, 214, 0.14)');
