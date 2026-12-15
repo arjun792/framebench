@@ -25,16 +25,21 @@ export function clearFinishLimit(): void {
   hits.length = 0;
 }
 
-/** The model sees one moulding sample and is asked for an empty frame of that design. */
+/**
+ * The model sees only the frame sample, even when that sample is a short glimpse.
+ * It returns one straight length of that moulding. The frame itself is built here.
+ */
 export function finishPrompt(widthIn: number, heightIn: number): string {
   const opening = openingInches(widthIn, heightIn);
   const size = opening
-    ? ` The opening should suit a picture that is ${opening.width} inches wide and ${opening.height} inches tall.`
-    : '';
+    ? ` The moulding is for a picture ${opening.width} inches wide and ${opening.height} inches tall. Do not draw that picture.`
+    : ' Do not draw a picture.';
   return (
-    'The attached photo is a sample of picture-frame moulding. Build one finished rectangular picture frame, photographed straight from the front, using only that moulding: the same wood or colour, the same carving, the same metal ornament, and the same profile. ' +
-    'Join each corner as a real 45-degree mitre so the ornament turns the corner the way a finished frame does. Keep the frame face even on all four sides. Use even studio lighting. ' +
-    'The opening is empty. Show a plain warm off-white wall through the opening. Do not place a photograph, artwork, mat design, text, logo, watermark, or a person in the frame.' +
+    'The attached photo is only a glimpse of picture-frame moulding, such as a corner or a short length. ' +
+    'Make one straight horizontal length of that exact moulding: the same wood or colour, the same carving, and the same metal. ' +
+    'Photograph it straight from the front. The outer edge is the top of the image and the inner sight edge is the bottom. ' +
+    'Fill the image from the left edge to the right edge and from the top edge to the bottom edge. ' +
+    'No wall, no floor, no gray border, no shadow, no corner joint, no second piece, and no opening.' +
     size
   );
 }

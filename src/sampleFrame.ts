@@ -631,6 +631,31 @@ function sampleStrip(
  * and blend the two ends so the length can repeat without a hard cut.
  * Each corner of the frame is then a mitre through that moulding.
  */
+/** The inner sight edge is the brighter fillet. It belongs at the bottom of a strip. */
+export function innerEdgeAtBottom(pixels: Uint8ClampedArray, width: number, height: number): boolean {
+  if (width < 4 || height < 8 || pixels.length < width * height * 4) return true;
+  const band = Math.max(2, Math.round(height * 0.2));
+  const top = bandFillet(pixels, width, 0, band);
+  const bottom = bandFillet(pixels, width, height - band, height);
+  return bottom + 6 >= top;
+}
+
+function bandFillet(pixels: Uint8ClampedArray, width: number, y0: number, y1: number): number {
+  let total = 0;
+  let count = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const r = pixels[i];
+      const g = pixels[i + 1];
+      const b = pixels[i + 2];
+      total += (r + g + b) / 3 + Math.max(0, r + g - 2 * b) * 0.35;
+      count += 1;
+    }
+  }
+  return total / Math.max(1, count);
+}
+
 export function finishMouldingStrip(strip: MouldingStrip): MouldingStrip {
   const { width, height, data } = strip;
   if (width < 8 || height < 8 || data.length !== width * height * 4) return strip;

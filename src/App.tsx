@@ -16,6 +16,7 @@ import {
 } from './db';
 import { postFrameSample } from './finishClient';
 import { applyCorner, aspectMismatch, clampNumber, outsideSize } from './geometry';
+import { innerEdgeAtBottom } from './sampleFrame';
 import { downloadName, formatCm, formatInches, formatPair } from './format';
 import { imageErrorMessage, imageFromBytes, imageFromFile, pixelsFromBlob, readFrameSample } from './images';
 import type { FrameSampleRead } from './images';
@@ -43,7 +44,7 @@ import type { AssetKind, DeskSettings, Quad, StoredAsset, StoredJob } from './ty
 
 type StudyMode = 'plain' | 'photo' | 'wrap' | 'unread';
 
-type ModelNote = 'unavailable' | 'failed' | null;
+type ModelNote = 'unavailable' | 'failed' | 'built' | null;
 
 type FrameStudy = {
   /** What the sample is: a corner wraps, a whole frame is fitted. A generated frame is photo. */
@@ -365,7 +366,11 @@ export function App() {
         }));
       }
       const width = formatInches(face);
-      if (study.modelNote === 'unavailable') {
+      if (study.modelNote === 'built') {
+        setStatus(
+          `The frame is the moulding from your sample, mitred at the corners. A glimpse of the sample is enough. The frame face is ${width}.`,
+        );
+      } else if (study.modelNote === 'unavailable') {
         setStatus(
           `This sample is mitred on this device until a Gemini image key is added. The frame face is ${width}.`,
         );
@@ -422,29 +427,50 @@ export function App() {
     };
   }
 
-  async function studyFromGenerated(blob: Blob, texture: ImageBitmap | null, arms: number): Promise<FrameStudy> {
-    const finished = await createImageBitmap(blob);
-    let quad: Quad | null = null;
-    let confidence = 0;
-    try {
-      const opening = await readFrameSample(blob);
-      opening.texture?.close();
-      quad = opening.quad;
-      confidence = opening.confidence;
-    } catch {
-      quad = null;
+  async function studyFromGenerated(blob: Blob, sampleTexture: ImageBitmap | null, arms: number): Promise<FrameStudy> {
+    const read = await readFrameSample(blob);
+    if (read.texture) {
+      let texture = read.texture;
+      if (read.mode === 'texture') texture = await bitmapInnerDown(texture);
+      return {
+        auto: 'wrap',
+        mode: 'wrap',
+        texture,
+        finished: null,
+        useFinished: false,
+        modelNote: 'built',
+        quad: null,
+        confidence: read.confidence,
+        arms: Math.max(arms, 2),
+      };
     }
+    const finished = await createImageBitmap(blob);
     return {
       auto: 'photo',
       mode: 'photo',
-      texture,
+      texture: sampleTexture,
       finished,
       useFinished: true,
       modelNote: null,
-      quad: quad ?? defaultOpening(),
-      confidence,
+      quad: read.quad ?? defaultOpening(),
+      confidence: read.confidence,
       arms,
     };
+  }
+
+  async function bitmapInnerDown(bitmap: ImageBitmap): Promise<ImageBitmap> {
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return bitmap;
+    ctx.drawImage(bitmap, 0, 0);
+    const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    if (innerEdgeAtBottom(image.data, canvas.width, canvas.height)) return bitmap;
+    ctx.setTransform(1, 0, 0, -1, 0, canvas.height);
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return createImageBitmap(canvas);
   }
 
   async function studyFrame(
@@ -494,6 +520,7 @@ export function App() {
             const study = await studyFromGenerated(decoded.blob, cached?.texture ?? null, cached?.arms ?? 0);
             if (token !== detectToken.current) {
               study.finished?.close();
+              if (study.texture && study.texture !== cached?.texture) study.texture.close();
               return;
             }
             storeStudy(asset.id, study);
@@ -533,9 +560,11 @@ export function App() {
             );
             if (token !== detectToken.current) {
               study.finished?.close();
-              study.texture?.close();
+              if (study.texture && study.texture !== read.texture) study.texture.close();
+              read.texture?.close();
               return;
             }
+            if (read.texture && read.texture !== study.texture) read.texture.close();
             try {
               await saveFinish({ id: asset.id, blob: decoded.blob, createdAt: Date.now() });
             } catch {
@@ -991,7 +1020,7 @@ export function App() {
           <section>
             <h2>Frames</h2>
             <p className="hint">
-              Photograph a corner of a frame. That sample is used to make a finished frame of the same design. The picture stays on this device. Photograph a whole frame, straight on, and the picture is fitted into the opening.
+              Photograph a corner, or just a glimpse, of a frame. That moulding is copied and mitred into a frame. The picture stays on this device. Photograph a whole frame, straight on, and the picture is fitted into the opening.
             </p>
             <div className="button-row">
               <button type="button" className="primary" onClick={() => frameCameraInput.current?.click()}>

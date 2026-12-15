@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_OPENING, SAMPLE_OUTER } from './presets';
-import { classifyAndExtract, finishMouldingStrip } from './sampleFrame';
+import { classifyAndExtract, finishMouldingStrip, innerEdgeAtBottom } from './sampleFrame';
 import type { MouldingStrip } from './sampleFrame';
 import type { Quad } from './types';
 
@@ -29,6 +29,63 @@ describe('frame sample', () => {
     const result = classifyAndExtract(image.data, image.width, image.height);
     expect(result.mode).toBe('opening');
     expect(maxCornerError(result.quad ?? SAMPLE_OPENING, SAMPLE_OPENING)).toBeLessThan(0.1);
+  });
+
+  it('takes the moulding from a generated frame and leaves the gray backdrop out', () => {
+    const outer: Quad = [
+      { x: 0.12, y: 0.1 },
+      { x: 0.88, y: 0.1 },
+      { x: 0.88, y: 0.9 },
+      { x: 0.12, y: 0.9 },
+    ];
+    const opening: Quad = [
+      { x: 0.28, y: 0.26 },
+      { x: 0.72, y: 0.26 },
+      { x: 0.72, y: 0.74 },
+      { x: 0.28, y: 0.74 },
+    ];
+    const image = paintScene(220, 160, outer, opening);
+    for (let y = 14; y < 40; y++) {
+      for (let x = 96; x < 124; x++) {
+        const i = (y * image.width + x) * 4;
+        image.data[i] = 190;
+        image.data[i + 1] = 186;
+        image.data[i + 2] = 178;
+      }
+    }
+    const result = classifyAndExtract(image.data, image.width, image.height);
+    expect(result.mode === 'opening' || result.mode === 'corner').toBe(true);
+    expect(result.strip).not.toBeNull();
+    const tone = mean(result.strip as MouldingStrip);
+    expect(Math.abs(tone.r - tone.g) + Math.abs(tone.g - tone.b)).toBeGreaterThan(18);
+    expect((tone.r + tone.g + tone.b) / 3).toBeLessThan(150);
+  });
+
+  it('keeps the brighter fillet at the bottom of a moulding length', () => {
+    const width = 40;
+    const height = 20;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const gold = y < 4;
+        data[i] = gold ? 210 : 90;
+        data[i + 1] = gold ? 170 : 36;
+        data[i + 2] = gold ? 70 : 28;
+        data[i + 3] = 255;
+      }
+    }
+    expect(innerEdgeAtBottom(data, width, height)).toBe(false);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const gold = y >= height - 4;
+        data[i] = gold ? 210 : 90;
+        data[i + 1] = gold ? 170 : 36;
+        data[i + 2] = gold ? 70 : 28;
+      }
+    }
+    expect(innerEdgeAtBottom(data, width, height)).toBe(true);
   });
 
   it('wraps a corner sample and puts the gold fillet on the inner edge', () => {
