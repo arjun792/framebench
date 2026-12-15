@@ -14,6 +14,14 @@ import {
   saveJob,
   storageIsPersistent,
 } from './db';
+import {
+  clearDeviceImageKey,
+  deviceHasImageKey,
+  finishOnDevice,
+  isDeviceApp,
+  protectDeviceKey,
+  saveDeviceImageKey,
+} from './deviceKey';
 import { postFrameSample } from './finishClient';
 import { applyCorner, aspectMismatch, clampNumber, outsideSize } from './geometry';
 import { innerEdgeAtBottom, plainBackdropBox } from './sampleFrame';
@@ -80,6 +88,9 @@ export function App() {
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deviceApp, setDeviceApp] = useState(false);
+  const [deviceKeySaved, setDeviceKeySaved] = useState(false);
+  const [deviceKeyDraft, setDeviceKeyDraft] = useState('');
   const [studyTick, setStudyTick] = useState(0);
   const [studyMode, setStudyMode] = useState<StudyMode>('plain');
   const [studyFor, setStudyFor] = useState<string | null>(null);
@@ -146,6 +157,12 @@ export function App() {
   const mismatch = picture?.width && picture.height
     ? aspectMismatch(picture.width, picture.height, desk.artWidthIn, desk.artHeightIn)
     : false;
+
+  useEffect(() => {
+    if (!isDeviceApp()) return;
+    setDeviceApp(true);
+    void deviceHasImageKey().then(setDeviceKeySaved);
+  }, []);
 
   useEffect(() => {
     layoutRef.current = layout;
@@ -606,7 +623,9 @@ export function App() {
         setStatus('Making a finished frame from your sample. The picture stays on this device.');
         const width = opening?.width ?? deskRef.current.artWidthIn;
         const height = opening?.height ?? deskRef.current.artHeightIn;
-        const posted = await postFrameSample(asset.blob, width, height);
+        const posted = isDeviceApp()
+          ? await finishOnDevice(asset.blob, width, height)
+          : await postFrameSample(asset.blob, width, height);
         if (token !== detectToken.current) {
           read.texture?.close();
           return;
@@ -1303,6 +1322,65 @@ export function App() {
         </div>
 
         <aside className="controls">
+          {deviceApp ? (
+            <section>
+              <h2>This phone</h2>
+              <p className="hint">
+                The app file you share has no image key. Save a Google AI Studio key here to make a finished frame. It stays in this phone&apos;s secure storage.
+              </p>
+              <label className="field">
+                <span>Image key</span>
+                <input
+                  type="password"
+                  value={deviceKeyDraft}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  maxLength={128}
+                  placeholder={deviceKeySaved ? 'A key is saved on this phone' : 'Paste the key from AI Studio'}
+                  onFocus={() => void protectDeviceKey(true)}
+                  onBlur={() => void protectDeviceKey(false)}
+                  onChange={(event) => setDeviceKeyDraft(event.target.value)}
+                />
+              </label>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    const draft = deviceKeyDraft;
+                    setDeviceKeyDraft('');
+                    void saveDeviceImageKey(draft).then((saved) => {
+                      setDeviceKeySaved(saved);
+                      setStatus(
+                        saved
+                          ? 'The image key is saved on this phone. It is not in the app file.'
+                          : 'That image key was not saved. Use the key from Google AI Studio.',
+                      );
+                    });
+                  }}
+                >
+                  Save key on this phone
+                </button>
+                {deviceKeySaved ? (
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => {
+                      void clearDeviceImageKey().then(() => {
+                        setDeviceKeySaved(false);
+                        setDeviceKeyDraft('');
+                        setStatus('The image key was removed from this phone.');
+                      });
+                    }}
+                  >
+                    Remove key
+                  </button>
+                ) : null}
+              </div>
+            </section>
+          ) : null}
           <section>
             <h2>Picture size</h2>
             <p className="hint">The opening you will cut, in inches. Not the camera pixel size.</p>

@@ -1,7 +1,14 @@
 node_modules
 dist
 .next
+out
+android/.gradle
+android/app/build
+android/build
+android/.idea
+android/local.properties
 *.tsbuildinfo
 .DS_Store
 *.local
 .vite
+*.keystore

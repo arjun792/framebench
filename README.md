@@ -19,3 +19,7 @@ npm run dev
 ```
 
 Open the address Next prints. `npm run build` typechecks and builds the app. `npm start` serves it.
+
+## Phone app
+
+`release/FrameDesk.apk` is the Android app. Send that file to a phone, open it, and allow the install if the phone asks. The app runs on the phone. Pictures stay on that phone. The file does not contain an image key. On the phone, open **This phone** and save a Google AI Studio key to make a finished frame. The key is stored in the phone’s keystore.

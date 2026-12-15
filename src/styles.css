@@ -35,8 +35,10 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 
 .app {
   min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
+  padding-bottom: env(safe-area-inset-bottom);
 }
 
 .topbar {
@@ -259,6 +261,7 @@ h2 {
 }
 
 .field input[type="number"] { width: 6.2rem; }
+.field input[type="password"] { width: 100%; }
 
 .field.inline input[type="color"] {
   width: 42px;
@@ -359,9 +362,10 @@ h2 {
   .workspace { grid-template-columns: 1fr; }
   .library, .controls { max-height: none; border: 0; }
   .stage-column { order: -1; }
-  .stage { min-height: 70vh; }
-  .topbar { flex-wrap: wrap; }
+  .stage { min-height: 62dvh; }
+  .topbar { flex-wrap: wrap; padding-top: max(12px, env(safe-area-inset-top)); }
   .top-actions { margin-left: 0; }
+  .top-actions button, .library button, .controls button { min-height: 44px; }
 }
 
 @media print {
