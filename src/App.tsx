@@ -17,16 +17,17 @@ import {
 import {
   clearDeviceImageKey,
   deviceHasImageKey,
+  eraseOnDevice,
   finishOnDevice,
   isDeviceApp,
   protectDeviceKey,
   saveDeviceImageKey,
 } from './deviceKey';
-import { postFrameSample } from './finishClient';
+import { postEraseSample, postFrameSample } from './finishClient';
 import { applyCorner, aspectMismatch, clampNumber, outsideSize } from './geometry';
 import { innerEdgeAtBottom, plainBackdropBox } from './sampleFrame';
 import { downloadName, formatCm, formatInches, formatPair } from './format';
-import { imageErrorMessage, imageFromBytes, mouldingSamplePng, pixelsFromBlob, readFrameSample } from './images';
+import { imageErrorMessage, imageFromBytes, pixelsFromBlob, pngFromErased, readFrameSample } from './images';
 import type { FrameSampleRead } from './images';
 import {
   ART_PRESETS,
@@ -395,10 +396,10 @@ export function App() {
         setStatus(`The model could not finish this sample, so the corners are mitred on this device. The frame face is ${width}.`);
       } else if (study.arms >= 2) {
         setStatus(
-          `Background erased. This corner is mitred around the picture. The frame face is ${width}.`,
+          `Gemini erased the background. This moulding is mitred around the picture. The frame face is ${width}.`,
         );
       } else {
-        setStatus(`Background erased. The picture is framed with this sample. The frame face is ${width}.`);
+        setStatus(`Gemini erased the background. This moulding is on the picture. The frame face is ${width}.`);
       }
     } else {
       setBoth(null);
@@ -690,6 +691,27 @@ export function App() {
     setStudyTick((tick) => tick + 1);
   }
 
+  async function erasedMoulding(bytes: Uint8Array, name: string) {
+    const scaled = await imageFromBytes(bytes, name);
+    const posted = isDeviceApp() ? await eraseOnDevice(scaled.blob) : await postEraseSample(scaled.blob);
+    if (!posted.ok) {
+      setStatus(
+        posted.reason === 'unavailable'
+          ? 'Erasing the background needs a Gemini image key. Add it under Apps, then upload the frame again. The picture stayed on this device.'
+          : posted.reason === 'limited'
+            ? 'Gemini is busy. Wait a minute, then upload the frame again. The picture stayed on this device.'
+            : 'Gemini could not erase that background. Upload the frame again. The picture stayed on this device.',
+      );
+      return null;
+    }
+    const cut = await pngFromErased(posted.bytes, name);
+    if (!cut) {
+      setStatus('Gemini did not leave only the frame. Photograph the moulding so it is the main object, then upload it again.');
+      return null;
+    }
+    return cut;
+  }
+
   async function addFiles(kind: AssetKind, list: File[]) {
     const incoming = list.filter((file) => file.size > 0).slice(0, 20);
     if (incoming.length === 0) return;
@@ -700,7 +722,9 @@ export function App() {
     }
     const batch = incoming.slice(0, room);
     setBusy(true);
-    if (kind === 'moulding' || kind === 'frame-photo') setStatus('Erasing the background…');
+    if (kind === 'moulding' || kind === 'frame-photo') {
+      setStatus('Gemini is erasing the background. Only this frame sample is sent. The picture stays on this device.');
+    }
     let added = 0;
     let skipped = incoming.length - batch.length;
     const created: StoredAsset[] = [];
@@ -709,8 +733,12 @@ export function App() {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const image =
           kind === 'moulding' || kind === 'frame-photo'
-            ? await mouldingSamplePng(bytes, file.name)
+            ? await erasedMoulding(bytes, file.name)
             : await imageFromBytes(bytes, file.name);
+        if (!image) {
+          skipped += 1;
+          continue;
+        }
         const asset: StoredAsset = {
           id: newId(),
           kind,
@@ -1102,7 +1130,7 @@ export function App() {
           <section>
             <h2>Frames</h2>
             <p className="hint">
-              Photograph a corner, or just a glimpse, of a frame. The model builds a clean finished frame from that moulding, with closed corners. The picture stays on this device. Photograph a whole frame, straight on, and the picture is fitted into the opening.
+              Photograph a corner, or just a glimpse, of a frame. Gemini erases the background first, then that moulding is mitred around the picture. The picture stays on this device. Photograph a whole frame, straight on, and the picture is fitted into the opening.
             </p>
             <div className="button-row">
               <button type="button" className="primary" onClick={() => frameCameraInput.current?.click()}>

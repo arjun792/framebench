@@ -2,7 +2,7 @@ import { sniffImage } from './sanitize';
 
 export type FrameFinish =
   | { ok: true; bytes: Uint8Array }
-  | { ok: false; reason: 'unavailable' | 'failed' };
+  | { ok: false; reason: 'unavailable' | 'failed' | 'limited' };
 
 /**
  * Sends the frame sample only. The customer picture is never an argument.
@@ -16,9 +16,8 @@ export async function postFrameSample(
 ): Promise<FrameFinish> {
   const width = Number.isFinite(artWidthIn) ? artWidthIn : 0;
   const height = Number.isFinite(artHeightIn) ? artHeightIn : 0;
-  let response: Response;
   try {
-    response = await fetchImpl('/api/finish-frame', {
+    const response = await fetchImpl('/api/finish-frame', {
       method: 'POST',
       headers: {
         'content-type': 'application/octet-stream',
@@ -28,10 +27,32 @@ export async function postFrameSample(
       },
       body: await frame.arrayBuffer(),
     });
+    return await readFinish(response);
   } catch {
     return { ok: false, reason: 'failed' };
   }
+}
+
+/** Sends the moulding sample so Gemini can erase its background. The picture is not an argument. */
+export async function postEraseSample(frame: Blob, fetchImpl: typeof fetch = fetch): Promise<FrameFinish> {
+  try {
+    const response = await fetchImpl('/api/finish-frame', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/octet-stream',
+        'x-frame-desk': 'erase',
+      },
+      body: await frame.arrayBuffer(),
+    });
+    return await readFinish(response);
+  } catch {
+    return { ok: false, reason: 'failed' };
+  }
+}
+
+async function readFinish(response: Response): Promise<FrameFinish> {
   if (response.status === 503) return { ok: false, reason: 'unavailable' };
+  if (response.status === 429) return { ok: false, reason: 'limited' };
   if (!response.ok) return { ok: false, reason: 'failed' };
   const bytes = new Uint8Array(await response.arrayBuffer());
   const kind = sniffImage(bytes);

@@ -1,5 +1,5 @@
 import { MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, MAX_IMAGE_PIXELS } from './presets';
-import { classifyAndExtract, removeSampleBackground } from './sampleFrame';
+import { classifyAndExtract, isolateMoulding, removeSampleBackground, stretchesAsTexture } from './sampleFrame';
 import { eraseSubjectBackground } from './subjectCutout';
 import type { FrameColors } from './sampleFrame';
 import { sanitizeColor, sanitizeName, sniffImage } from './sanitize';
@@ -21,6 +21,42 @@ export type DecodedImage = {
   height: number;
   name: string;
 };
+
+/** Stores the moulding Gemini returned, with the magenta backdrop cleared. */
+export async function pngFromErased(bytes: Uint8Array, rawName: string): Promise<DecodedImage | null> {
+  if (bytes.byteLength > MAX_IMAGE_BYTES) throw new Error('too-large');
+  const kind = sniffImage(bytes);
+  if (kind !== 'jpeg' && kind !== 'png' && kind !== 'webp') return null;
+  const blob = new Blob([Uint8Array.from(bytes)], { type: mimeFor(kind) });
+  const bitmap = await createImageBitmap(blob);
+  try {
+    if (bitmap.width < 2 || bitmap.height < 2) return null;
+    if (bitmap.width * bitmap.height > MAX_IMAGE_PIXELS) throw new Error('too-large');
+    const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const source = ctx.getImageData(0, 0, width, height);
+    const cut = isolateMoulding(source.data, width, height);
+    if (!cut) return null;
+    canvas.width = cut.width;
+    canvas.height = cut.height;
+    const next = canvas.getContext('2d');
+    if (!next) return null;
+    next.putImageData(new ImageData(new Uint8ClampedArray(cut.data), cut.width, cut.height), 0, 0);
+    const encoded = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((result) => (result ? resolve(result) : reject(new Error('unreadable'))), 'image/png');
+    });
+    return { blob: encoded, width: cut.width, height: cut.height, name: sanitizeName(rawName) };
+  } finally {
+    bitmap.close();
+  }
+}
 
 /** Clears the sample backdrop and stores the moulding as a PNG. */
 export async function mouldingSamplePng(bytes: Uint8Array, rawName: string): Promise<DecodedImage> {
@@ -145,9 +181,14 @@ export async function readFrameSample(blob: Blob): Promise<FrameSampleRead> {
     if (read.mode === 'unreadable') {
       return { mode: 'unreadable', quad: null, confidence: 0, arms: 0, texture: null };
     }
-    if (read.mode === 'texture') {
+    if (read.mode === 'texture' && stretchesAsTexture(bitmap.width, bitmap.height)) {
       const texture = await createImageBitmap(bitmap);
       return { mode: 'texture', quad: read.quad, confidence: read.confidence, arms: 0, texture };
+    }
+    if (read.mode === 'texture') {
+      const texture = await textureFromRead(read.strip, read.colors);
+      if (!texture) return { mode: 'unreadable', quad: null, confidence: 0, arms: 0, texture: null };
+      return { mode: 'corner', quad: read.quad, confidence: read.confidence, arms: 0, texture };
     }
     const texture = await textureFromRead(read.strip, read.colors);
     return {

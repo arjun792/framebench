@@ -75,6 +75,22 @@ export async function protectDeviceKey(on: boolean): Promise<void> {
   }
 }
 
+/** Erases the moulding background on the phone. The picture is not an argument. The key stays in the keystore. */
+export async function eraseOnDevice(frame: Blob): Promise<FrameFinish> {
+  if (!isDeviceApp()) return { ok: false, reason: 'unavailable' };
+  if (!(await deviceHasImageKey())) return { ok: false, reason: 'unavailable' };
+  const bytes = new Uint8Array(await frame.arrayBuffer());
+  const result = await handleFinishFrame({
+    bytes,
+    widthIn: 0,
+    heightIn: 0,
+    apiKey: 'device-keystore',
+    fetchImpl: deviceFetch,
+    task: 'erase',
+  });
+  return finishFromResult(result);
+}
+
 /**
  * Makes a finished frame on the phone. The image key stays in the phone's keystore.
  * The customer picture is not an argument.
@@ -90,7 +106,12 @@ export async function finishOnDevice(frame: Blob, artWidthIn: number, artHeightI
     apiKey: 'device-keystore',
     fetchImpl: deviceFetch,
   });
+  return finishFromResult(result);
+}
+
+function finishFromResult(result: Awaited<ReturnType<typeof handleFinishFrame>>): FrameFinish {
   if (result.status === 503) return { ok: false, reason: 'unavailable' };
+  if (result.status === 429) return { ok: false, reason: 'limited' };
   if (result.status !== 200) return { ok: false, reason: 'failed' };
   const kind = sniffImage(result.bytes);
   if (kind !== 'jpeg' && kind !== 'png' && kind !== 'webp') return { ok: false, reason: 'failed' };

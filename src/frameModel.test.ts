@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   FRAME_MODELS,
   clearFinishLimit,
+  erasePrompt,
   finishPrompt,
   finishRequestGate,
   finishSite,
+  geminiEraseRequest,
   geminiFinishRequest,
   handleFinishFrame,
   imageFromModelPayload,
@@ -58,6 +60,22 @@ describe('frame model request', () => {
   it('rejects a request without the shop header', () => {
     expect(finishRequestGate(null)).toBe('rejected');
     expect(finishRequestGate('finish')).toBe('ok');
+    expect(finishRequestGate('erase')).toBe('ok');
+    expect(finishRequestGate('other')).toBe('rejected');
+  });
+
+  it('asks Gemini to erase the backdrop and sends the moulding once', () => {
+    const prompt = erasePrompt();
+    expect(prompt).toContain('#FF00FF');
+    expect(prompt).toContain('Do not add a picture');
+    expect(prompt).not.toContain('inches');
+    const body = geminiEraseRequest(jpeg, 'image/jpeg');
+    expect(body.contents[0].parts).toHaveLength(2);
+    expect(body.contents[0].parts[1]).toEqual({
+      inline_data: { mime_type: 'image/jpeg', data: Buffer.from(jpeg).toString('base64') },
+    });
+    expect(JSON.stringify(body)).not.toContain(Buffer.from(picture).toString('base64'));
+    expect(body.generationConfig.responseModalities).toEqual(['IMAGE']);
   });
 
   it('accepts same-site calls and refuses a cross-site fetch', () => {
@@ -86,6 +104,27 @@ describe('handleFinishFrame', () => {
     });
     expect(result).toEqual({ status: 503, error: 'unavailable' });
     expect(called).toBe(0);
+  });
+
+  it('sends an erase request when the task is to remove the background', async () => {
+    clearFinishLimit();
+    let sent = '';
+    const result = await handleFinishFrame({
+      bytes: jpeg,
+      widthIn: 8,
+      heightIn: 10,
+      apiKey: 'test-key-not-real',
+      task: 'erase',
+      fetchImpl: async (_url, init) => {
+        sent = String(init?.body);
+        return Response.json(pngPayload(true));
+      },
+    });
+    expect(result.status).toBe(200);
+    expect(sent).toContain('#FF00FF');
+    expect(sent).toContain('Do not add a picture');
+    expect(sent).not.toContain('8 inches');
+    expect(sent).not.toContain(Buffer.from(picture).toString('base64'));
   });
 
   it('posts the sample to the fixed host with the key in a header', async () => {

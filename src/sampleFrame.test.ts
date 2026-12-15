@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_OPENING, SAMPLE_OUTER } from './presets';
-import { classifyAndExtract, finishMouldingStrip, innerEdgeAtBottom, plainBackdropBox, removeSampleBackground } from './sampleFrame';
+import {
+  classifyAndExtract,
+  finishMouldingStrip,
+  innerEdgeAtBottom,
+  isolateMoulding,
+  plainBackdropBox,
+  removeSampleBackground,
+  stretchesAsTexture,
+} from './sampleFrame';
 import type { MouldingStrip } from './sampleFrame';
 import type { Quad } from './types';
 
@@ -228,6 +236,46 @@ describe('frame sample', () => {
     const tone = mean(result.strip as MouldingStrip);
     expect(tone.r).toBeGreaterThan(tone.b + 20);
     expect((tone.r + tone.g + tone.b) / 3).toBeLessThan(180);
+  });
+
+  it('keeps a moulding length when the sample fills the photo', () => {
+    const width = 180;
+    const height = 90;
+    const image = flat(width, height, 232, 228, 220);
+    fillRect(image.data, width, 2, 6, width - 2, height - 6, [122, 74, 46]);
+    fillRect(image.data, width, 2, height - 16, width - 2, height - 6, [198, 156, 64]);
+    const result = classifyAndExtract(image.data, width, height);
+    expect(result.mode).toBe('corner');
+    expect(result.strip).not.toBeNull();
+  });
+
+  it('drops a magenta backdrop and keeps the moulding', () => {
+    const width = 40;
+    const height = 30;
+    const image = flat(width, height, 255, 0, 255);
+    fillRect(image.data, width, 8, 6, 32, 24, [190, 186, 180]);
+    fillRect(image.data, width, 8, 20, 32, 24, [200, 150, 50]);
+    const cut = isolateMoulding(image.data, width, height);
+    expect(cut).not.toBeNull();
+    const kept = cut as { width: number; height: number; data: Uint8ClampedArray };
+    expect(kept.width).toBeLessThan(width);
+    let magenta = 0;
+    let wood = 0;
+    for (let i = 0; i < kept.width * kept.height; i++) {
+      const offset = i * 4;
+      if (kept.data[offset + 3] < 16) continue;
+      wood += 1;
+      if (kept.data[offset + 1] < 40 && kept.data[offset] > 200) magenta += 1;
+    }
+    expect(wood).toBeGreaterThan(20);
+    expect(magenta).toBe(0);
+  });
+
+  it('does not invent a cutout when the backdrop is still there', () => {
+    const image = flat(20, 16, 214, 210, 202);
+    expect(isolateMoulding(image.data, image.width, image.height)).toBeNull();
+    expect(stretchesAsTexture(860, 1110)).toBe(false);
+    expect(stretchesAsTexture(80, 60)).toBe(true);
   });
 
   it('uses a full-bleed close-up as moulding texture', () => {

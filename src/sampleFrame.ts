@@ -95,15 +95,67 @@ export function classifyAndExtract(
     };
   }
 
-  if (ratio > 0.86 && !(cleared && unwrapped.strip)) return { ...empty, mode: 'texture', colors };
-  return {
-    mode: 'corner',
-    quad: detected.quad,
-    confidence: detected.confidence,
-    strip: unwrapped.strip,
-    colors,
-    arms: unwrapped.arms,
-  };
+  if (unwrapped.strip || cleared || ratio <= 0.86) {
+    return {
+      mode: 'corner',
+      quad: detected.quad,
+      confidence: detected.confidence,
+      strip: unwrapped.strip,
+      colors,
+      arms: unwrapped.arms,
+    };
+  }
+  return { ...empty, mode: 'texture', colors };
+}
+
+/** A portrait corner must not be stretched along the frame. A wide close-up may. */
+export function stretchesAsTexture(width: number, height: number): boolean {
+  return width > height;
+}
+
+/**
+ * Turns a Gemini cutout into moulding on a transparent background.
+ * Magenta (#FF00FF) is the backdrop the model is asked to use.
+ * A result that is already transparent is cropped and kept.
+ * Returns null when the backdrop is still there.
+ */
+export function isolateMoulding(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+): { width: number; height: number; data: Uint8ClampedArray } | null {
+  if (width < 2 || height < 2 || pixels.length < width * height * 4) return null;
+  if (subjectLooksCutOut(pixels, width, height)) return cropVisible(pixels, width, height);
+  const keyed = keyMagenta(pixels, width, height);
+  if (!keyed || !subjectLooksCutOut(keyed, width, height)) return null;
+  return cropVisible(keyed, width, height);
+}
+
+function subjectLooksCutOut(pixels: Uint8ClampedArray, width: number, height: number): boolean {
+  const clear = transparentFraction(pixels, width, height);
+  return clear > 0.05 && clear < 0.96;
+}
+
+function keyMagenta(pixels: Uint8ClampedArray, width: number, height: number): Uint8ClampedArray | null {
+  const out = new Uint8ClampedArray(pixels);
+  let removed = 0;
+  const count = width * height;
+  for (let i = 0; i < count; i++) {
+    const offset = i * 4;
+    if (out[offset + 3] < 16) {
+      removed += 1;
+      continue;
+    }
+    if (!isMagenta(out[offset], out[offset + 1], out[offset + 2])) continue;
+    out[offset + 3] = 0;
+    removed += 1;
+  }
+  if (removed < count * 0.04) return null;
+  return out;
+}
+
+function isMagenta(r: number, g: number, b: number): boolean {
+  return g < 120 && r > 140 && b > 140 && Math.abs(r - b) < 90 && r + b - 2 * g > 160;
 }
 
 function transparentFraction(pixels: Uint8ClampedArray, width: number, height: number): number {

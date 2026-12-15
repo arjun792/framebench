@@ -26,6 +26,36 @@ export function clearFinishLimit(): void {
 }
 
 /**
+ * The model sees only the frame sample. It erases the backdrop and leaves the moulding.
+ * It does not build a new frame and it never sees the customer picture.
+ */
+export function erasePrompt(): string {
+  return (
+    'Remove the background from this photo of picture-frame moulding. ' +
+    'Keep only the moulding: the same wood, the same colour, the same shape, and the same fillet. ' +
+    'Do not redraw it, do not stretch it, and do not invent a new frame. ' +
+    'Do not add a picture, text, a logo, a shadow, or a room. ' +
+    'Put the moulding on a flat background of pure magenta, exactly #FF00FF, with no gradient. ' +
+    'If the photo is a whole frame, keep the frame and fill the opening with that same pure magenta.'
+  );
+}
+
+export function geminiEraseRequest(image: Uint8Array, mime: string) {
+  return {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { text: erasePrompt() },
+          { inline_data: { mime_type: mime, data: bytesToBase64(image) } },
+        ],
+      },
+    ],
+    generationConfig: { responseModalities: ['IMAGE'] },
+  };
+}
+
+/**
  * The model sees only the frame sample, even when that sample is a short glimpse.
  * It returns one clean finished frame. The customer picture is fitted here.
  */
@@ -69,7 +99,7 @@ export function geminiFinishRequest(image: Uint8Array, mime: string, widthIn: nu
 
 /** Custom header blocks a cross-site form post. The route does not allow other origins. */
 export function finishRequestGate(header: string | null): 'ok' | 'rejected' {
-  return header === 'finish' ? 'ok' : 'rejected';
+  return header === 'finish' || header === 'erase' ? 'ok' : 'rejected';
 }
 
 /** Same-site writes only. A missing fetch-site header still needs a real Origin. */
@@ -101,6 +131,7 @@ export async function handleFinishFrame(input: {
   apiKey: string | undefined;
   fetchImpl?: typeof fetch;
   now?: number;
+  task?: 'finish' | 'erase';
 }): Promise<FinishResult> {
   if (input.bytes.byteLength === 0 || input.bytes.byteLength > MAX_SAMPLE_BYTES) {
     return { status: 413, error: 'rejected' };
@@ -113,7 +144,11 @@ export async function handleFinishFrame(input: {
   if (!apiKey) return { status: 503, error: 'unavailable' };
   if (!allowCall(input.now ?? Date.now())) return { status: 429, error: 'limited' };
 
-  const body = JSON.stringify(geminiFinishRequest(input.bytes, mimeFor(kind), input.widthIn, input.heightIn));
+  const request =
+    input.task === 'erase'
+      ? geminiEraseRequest(input.bytes, mimeFor(kind))
+      : geminiFinishRequest(input.bytes, mimeFor(kind), input.widthIn, input.heightIn);
+  const body = JSON.stringify(request);
   const fetchImpl = input.fetchImpl ?? fetch;
   let sawMissing = false;
 

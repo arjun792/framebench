@@ -7,7 +7,8 @@ export const dynamic = 'force-dynamic';
 const MAX_BODY = 6 * 1024 * 1024;
 
 export async function POST(request: Request): Promise<Response> {
-  if (finishRequestGate(request.headers.get('x-frame-desk')) !== 'ok') {
+  const taskHeader = request.headers.get('x-frame-desk');
+  if (finishRequestGate(taskHeader) !== 'ok') {
     return Response.json({ error: 'rejected' }, { status: 400 });
   }
   if (finishSite(request.headers.get('sec-fetch-site'), request.headers.get('origin')) !== 'ok') {
@@ -27,6 +28,7 @@ export async function POST(request: Request): Promise<Response> {
     widthIn: Number(request.headers.get('x-opening-width')),
     heightIn: Number(request.headers.get('x-opening-height')),
     apiKey: process.env.GEMINI_API_KEY,
+    task: taskHeader === 'erase' ? 'erase' : 'finish',
   });
   if (result.status !== 200) {
     return Response.json({ error: result.error }, { status: result.status });
