@@ -390,16 +390,43 @@ function paintTexturedFrame(
   ];
   for (const side of sides) {
     ctx.save();
-    clipPoly(ctx, side.poly);
+    clipPoly(ctx, growFromCenter(side.poly, 1.25));
     ctx.translate(side.ox, side.oy);
     ctx.rotate(side.angle);
-    const tile = Math.max(t, t * (image.width / Math.max(1, image.height)));
-    for (let px = -1; px < side.length + tile; px += tile) {
+    const tile = Math.max(t * 1.4, t * (image.width / Math.max(1, image.height)));
+    for (let px = -2; px < side.length + tile; px += tile) {
       ctx.drawImage(image, px, 0, tile + 1, t + 1);
     }
+    const lip = ctx.createLinearGradient(0, 0, 0, t);
+    lip.addColorStop(0, 'rgba(18, 10, 6, 0.4)');
+    lip.addColorStop(0.04, 'rgba(255, 236, 214, 0.12)');
+    lip.addColorStop(0.1, 'rgba(255, 236, 214, 0)');
+    lip.addColorStop(0.9, 'rgba(0, 0, 0, 0)');
+    lip.addColorStop(1, 'rgba(12, 8, 6, 0.22)');
+    ctx.fillStyle = lip;
+    ctx.fillRect(-4, 0, side.length + 8, t);
     ctx.restore();
   }
+  strokePoly(ctx, outer, 'rgba(24, 14, 8, 0.55)', Math.max(1, t * 0.035));
+  strokePoly(ctx, inner, 'rgba(24, 14, 8, 0.4)', Math.max(1, t * 0.03));
   strokeMiters(ctx, outer, inner);
+}
+
+function growFromCenter(points: Point[], amount: number): Point[] {
+  let cx = 0;
+  let cy = 0;
+  for (const point of points) {
+    cx += point.x;
+    cy += point.y;
+  }
+  cx /= points.length;
+  cy /= points.length;
+  return points.map((point) => {
+    const dx = point.x - cx;
+    const dy = point.y - cy;
+    const len = Math.hypot(dx, dy) || 1;
+    return { x: point.x + (dx / len) * amount, y: point.y + (dy / len) * amount };
+  });
 }
 
 function paintGrain(
@@ -543,7 +570,7 @@ function expandTriangle(a: Point, b: Point, c: Point, amount: number): [Point, P
 
 function strokeMiters(ctx: CanvasRenderingContext2D, outer: Point[], inner: Point[]) {
   ctx.save();
-  ctx.strokeStyle = 'rgba(20, 12, 8, 0.35)';
+  ctx.strokeStyle = 'rgba(20, 12, 8, 0.28)';
   ctx.lineWidth = 1;
   for (let i = 0; i < 4; i++) {
     ctx.beginPath();

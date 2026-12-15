@@ -622,8 +622,160 @@ function sampleStrip(
   const band = Math.max(1, Math.round(cropped.height * 0.18));
   const topGold = goldScore(cropped, 0, band);
   const bottomGold = goldScore(cropped, cropped.height - band, cropped.height);
-  if (topGold > bottomGold + 12) return flipVertical(cropped);
-  return cropped;
+  const oriented = topGold > bottomGold + 12 ? flipVertical(cropped) : cropped;
+  return finishMouldingStrip(oriented);
+}
+
+/**
+ * Drop the wall a corner photo leaves on the moulding, fill any specks of it,
+ * and blend the two ends so the length can repeat without a hard cut.
+ * Each corner of the frame is then a mitre through that moulding.
+ */
+export function finishMouldingStrip(strip: MouldingStrip): MouldingStrip {
+  const { width, height, data } = strip;
+  if (width < 8 || height < 8 || data.length !== width * height * 4) return strip;
+  const wall = wallMask(data, width, height);
+  const cropped = cropToMoulding(data, wall, width, height);
+  const filled = fillWallPixels(cropped.data, cropped.wall, cropped.width, cropped.height);
+  return {
+    width: cropped.width,
+    height: cropped.height,
+    data: blendEnds(filled, cropped.width, cropped.height),
+  };
+}
+
+function wallMask(data: Uint8ClampedArray, width: number, height: number): Uint8Array {
+  const lights: RGB[] = [];
+  for (let i = 0; i < width * height; i++) {
+    const r = data[i * 4];
+    const g = data[i * 4 + 1];
+    const b = data[i * 4 + 2];
+    if (luma(r, g, b) > 160 && saturation(r, g, b) < 0.18) lights.push({ r, g, b });
+  }
+  const bg = lights.length > 8 ? average(lights) : null;
+  const wall = new Uint8Array(width * height);
+  for (let i = 0; i < wall.length; i++) {
+    const r = data[i * 4];
+    const g = data[i * 4 + 1];
+    const b = data[i * 4 + 2];
+    const sat = saturation(r, g, b);
+    const light = luma(r, g, b);
+    const nearBg = bg !== null && Math.hypot(r - bg.r, g - bg.g, b - bg.b) < 32 && sat < 0.3;
+    if (nearBg || (light > 168 && sat < 0.14)) wall[i] = 1;
+  }
+  return wall;
+}
+
+function cropToMoulding(
+  data: Uint8ClampedArray,
+  wall: Uint8Array,
+  width: number,
+  height: number,
+): { data: Uint8ClampedArray; wall: Uint8Array; width: number; height: number } {
+  const colBad = (x: number) => {
+    let count = 0;
+    for (let y = 0; y < height; y++) if (wall[y * width + x]) count += 1;
+    return count / height > 0.34;
+  };
+  let bestStart = 0;
+  let bestEnd = width - 1;
+  let bestLen = 0;
+  let run = 0;
+  for (let x = 0; x <= width; x++) {
+    if (x < width && !colBad(x)) {
+      run += 1;
+      continue;
+    }
+    if (run > bestLen) {
+      bestLen = run;
+      bestEnd = x - 1;
+      bestStart = x - run;
+    }
+    run = 0;
+  }
+  let x0 = bestLen >= 8 ? bestStart : 0;
+  let x1 = bestLen >= 8 ? bestEnd : width - 1;
+  const rowBad = (y: number, from: number, to: number) => {
+    let count = 0;
+    for (let x = from; x <= to; x++) if (wall[y * width + x]) count += 1;
+    return count / Math.max(1, to - from + 1) > 0.5;
+  };
+  let y0 = 0;
+  let y1 = height - 1;
+  while (y0 < y1 && y1 - y0 > 10 && rowBad(y0, x0, x1)) y0 += 1;
+  while (y1 > y0 && y1 - y0 > 10 && rowBad(y1, x0, x1)) y1 -= 1;
+  const outW = x1 - x0 + 1;
+  const outH = y1 - y0 + 1;
+  const out = new Uint8ClampedArray(outW * outH * 4);
+  const outWall = new Uint8Array(outW * outH);
+  for (let y = 0; y < outH; y++) {
+    for (let x = 0; x < outW; x++) {
+      const from = ((y + y0) * width + (x + x0)) * 4;
+      const to = (y * outW + x) * 4;
+      out[to] = data[from];
+      out[to + 1] = data[from + 1];
+      out[to + 2] = data[from + 2];
+      out[to + 3] = 255;
+      outWall[y * outW + x] = wall[(y + y0) * width + (x + x0)];
+    }
+  }
+  return { data: out, wall: outWall, width: outW, height: outH };
+}
+
+function fillWallPixels(data: Uint8ClampedArray, wall: Uint8Array, width: number, height: number): Uint8ClampedArray {
+  const out = data.slice();
+  const filled = wall.slice();
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x;
+      if (!filled[index]) continue;
+      let found = -1;
+      for (let d = 1; d < height && found < 0; d++) {
+        if (y - d >= 0 && !wall[(y - d) * width + x]) found = (y - d) * width + x;
+        else if (y + d < height && !wall[(y + d) * width + x]) found = (y + d) * width + x;
+      }
+      if (found < 0) continue;
+      out[index * 4] = out[found * 4];
+      out[index * 4 + 1] = out[found * 4 + 1];
+      out[index * 4 + 2] = out[found * 4 + 2];
+      filled[index] = 0;
+    }
+  }
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x;
+      if (!filled[index]) continue;
+      let found = -1;
+      for (let d = 1; d < width && found < 0; d++) {
+        if (x - d >= 0 && !filled[y * width + (x - d)]) found = y * width + (x - d);
+        else if (x + d < width && !filled[y * width + (x + d)]) found = y * width + (x + d);
+      }
+      if (found < 0) continue;
+      out[index * 4] = out[found * 4];
+      out[index * 4 + 1] = out[found * 4 + 1];
+      out[index * 4 + 2] = out[found * 4 + 2];
+    }
+  }
+  return out;
+}
+
+function blendEnds(data: Uint8ClampedArray, width: number, height: number): Uint8ClampedArray {
+  const blend = Math.max(2, Math.min(16, Math.floor(width * 0.12)));
+  if (width < blend * 2) return data;
+  const out = data.slice();
+  for (let i = 0; i < blend; i++) {
+    const x = width - blend + i;
+    const t = (i + 1) / blend;
+    const partner = i === blend - 1 ? 0 : i;
+    for (let y = 0; y < height; y++) {
+      const dest = (y * width + x) * 4;
+      const from = (y * width + partner) * 4;
+      for (let channel = 0; channel < 3; channel++) {
+        out[dest + channel] = Math.round(data[dest + channel] * (1 - t) + data[from + channel] * t);
+      }
+    }
+  }
+  return out;
 }
 
 function cropRows(data: Uint8ClampedArray, width: number, top: number, bottom: number): MouldingStrip {

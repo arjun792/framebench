@@ -335,7 +335,7 @@ export function App() {
       const width = formatInches(face);
       setStatus(
         study.arms >= 2
-          ? `This is a corner sample, so the picture is framed with it. The frame face is ${width}.`
+          ? `This is a corner sample, so the picture is framed with it. The corners are mitred. The frame face is ${width}.`
           : `The picture is framed with this sample. The frame face is ${width}.`,
       );
     } else {

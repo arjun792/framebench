@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_OPENING, SAMPLE_OUTER } from './presets';
-import { classifyAndExtract } from './sampleFrame';
+import { classifyAndExtract, finishMouldingStrip } from './sampleFrame';
 import type { MouldingStrip } from './sampleFrame';
 import type { Quad } from './types';
 
@@ -69,6 +69,33 @@ describe('frame sample', () => {
     const tone = mean(result.strip as MouldingStrip);
     expect(tone.r).toBeGreaterThan(80);
     expect(Math.abs(tone.r - tone.g)).toBeGreaterThan(20);
+  });
+
+  it('cuts the wall off the ends so the corner is moulding, not a patch of wall', () => {
+    const width = 90;
+    const height = 24;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const wall = x < 16 || x > 74;
+        data[i] = wall ? 214 : y > 16 ? 198 : 124;
+        data[i + 1] = wall ? 210 : y > 16 ? 152 : 30;
+        data[i + 2] = wall ? 202 : y > 16 ? 64 : 38;
+        data[i + 3] = 255;
+      }
+    }
+    const finished = finishMouldingStrip({ width, height, data });
+    expect(finished.width).toBeLessThan(width);
+    expect(finished.width).toBeGreaterThan(40);
+    for (let x = 0; x < finished.width; x++) {
+      const tone = columnMean(finished, x);
+      expect(tone.g).toBeLessThan(120);
+      expect(tone.r).toBeGreaterThan(tone.b + 15);
+    }
+    const bottom = goldBand(finished, Math.ceil(finished.height * 0.75), finished.height);
+    const top = goldBand(finished, 0, Math.floor(finished.height * 0.25));
+    expect(bottom).toBeGreaterThan(top + 12);
   });
 
   it('uses a full-bleed close-up as moulding texture', () => {
@@ -233,6 +260,19 @@ function mean(strip: MouldingStrip) {
     b += strip.data[i * 4 + 2];
   }
   return { r: r / count, g: g / count, b: b / count };
+}
+
+function columnMean(strip: MouldingStrip, x: number) {
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  for (let y = 0; y < strip.height; y++) {
+    const i = (y * strip.width + x) * 4;
+    r += strip.data[i];
+    g += strip.data[i + 1];
+    b += strip.data[i + 2];
+  }
+  return { r: r / strip.height, g: g / strip.height, b: b / strip.height };
 }
 
 function goldBand(strip: MouldingStrip, y0: number, y1: number) {
