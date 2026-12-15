@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_OPENING, SAMPLE_OUTER } from './presets';
-import { classifyAndExtract, finishMouldingStrip, innerEdgeAtBottom, plainBackdropBox } from './sampleFrame';
+import { classifyAndExtract, finishMouldingStrip, innerEdgeAtBottom, plainBackdropBox, removeSampleBackground } from './sampleFrame';
 import type { MouldingStrip } from './sampleFrame';
 import type { Quad } from './types';
 
@@ -75,6 +75,30 @@ describe('frame sample', () => {
     expect(box?.maxY).toBeLessThan(84);
     const full = flat(40, 30, 90, 40, 28);
     expect(plainBackdropBox(full.data, 40, 30)).toBeNull();
+  });
+
+  it('removes the backdrop from a moulding sample and keeps the moulding', () => {
+    const width = 80;
+    const height = 60;
+    const image = flat(width, height, 214, 210, 202);
+    fillRect(image.data, width, 10, 18, 70, 44, [122, 36, 28]);
+    const cut = removeSampleBackground(image.data, width, height);
+    expect(cut.width).toBeLessThan(width);
+    expect(cut.height).toBeLessThan(height);
+    let clear = 0;
+    let wood = 0;
+    for (let i = 0; i < cut.width * cut.height; i++) {
+      const alpha = cut.data[i * 4 + 3];
+      if (alpha < 16) clear += 1;
+      else if (cut.data[i * 4] > 90 && cut.data[i * 4 + 2] < 80) wood += 1;
+    }
+    expect(clear).toBe(0);
+    expect(wood).toBe(cut.width * cut.height);
+    const solid = flat(40, 24, 122, 36, 28);
+    const kept = removeSampleBackground(solid.data, 40, 24);
+    expect(kept.width).toBe(40);
+    expect(kept.height).toBe(24);
+    expect(kept.data[3]).toBe(255);
   });
 
   it('keeps the brighter fillet at the bottom of a moulding length', () => {

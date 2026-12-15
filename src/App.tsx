@@ -26,7 +26,7 @@ import { postFrameSample } from './finishClient';
 import { applyCorner, aspectMismatch, clampNumber, outsideSize } from './geometry';
 import { innerEdgeAtBottom, plainBackdropBox } from './sampleFrame';
 import { downloadName, formatCm, formatInches, formatPair } from './format';
-import { imageErrorMessage, imageFromBytes, imageFromFile, pixelsFromBlob, readFrameSample } from './images';
+import { imageErrorMessage, imageFromBytes, mouldingSamplePng, pixelsFromBlob, readFrameSample } from './images';
 import type { FrameSampleRead } from './images';
 import {
   ART_PRESETS,
@@ -615,10 +615,7 @@ export function App() {
         read.texture?.close();
         return;
       }
-      const tryModel =
-        asset.id !== SAMPLE_FRAME_ID &&
-        (forced === 'model' ||
-          (!forced && asset.kind === 'frame-photo' && (read.mode === 'corner' || read.mode === 'texture')));
+      const tryModel = asset.id !== SAMPLE_FRAME_ID && forced === 'model';
       if (tryModel) {
         setStatus('Making a finished frame from your sample. The picture stays on this device.');
         const width = opening?.width ?? deskRef.current.artWidthIn;
@@ -708,7 +705,11 @@ export function App() {
     const created: StoredAsset[] = [];
     for (const file of batch) {
       try {
-        const image = await imageFromFile(file);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const image =
+          kind === 'moulding' || kind === 'frame-photo'
+            ? await mouldingSamplePng(bytes, file.name)
+            : await imageFromBytes(bytes, file.name);
         const asset: StoredAsset = {
           id: newId(),
           kind,
@@ -734,6 +735,7 @@ export function App() {
       if (kind === 'moulding' || kind === 'frame-photo') {
         patch({ frameId: first.id });
         await studyFrame(first);
+        setStatus('Background removed. The moulding is on the preview.');
       } else if (skipped === 0) {
         setStatus(added === 1 ? `Added ${first.name}.` : `Added ${added} photos.`);
       }

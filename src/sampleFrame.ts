@@ -139,6 +139,12 @@ function collectWall(
     for (let x = 0; x < width; x++) {
       if (!keep(x, y)) continue;
       const i = (y * width + x) * 4;
+      if (pixels[i + 3] < 16) {
+        rs.push(236);
+        gs.push(236);
+        bs.push(236);
+        continue;
+      }
       const r = pixels[i];
       const g = pixels[i + 1];
       const b = pixels[i + 2];
@@ -168,6 +174,7 @@ function buildMask(
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
+      if (pixels[i + 3] < 16) continue;
       const r = pixels[i];
       const g = pixels[i + 1];
       const b = pixels[i + 2];
@@ -685,6 +692,131 @@ export function plainBackdropBox(
   if (count < width * height * 0.08) return null;
   if (minX < width * 0.03 && minY < height * 0.03 && maxX > width * 0.97 && maxY > height * 0.97) return null;
   return { minX, minY, maxX, maxY };
+}
+
+/**
+ * Clears the backdrop that touches the edge of a moulding sample.
+ * The moulding stays, with a transparent background, cropped tight.
+ * A sample that is already only moulding is left as it is.
+ */
+export function removeSampleBackground(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+): { width: number; height: number; data: Uint8ClampedArray } {
+  if (width < 2 || height < 2 || pixels.length < width * height * 4) {
+    return { width, height, data: pixels };
+  }
+  const tone = borderTone(pixels, width, height);
+  const out = new Uint8ClampedArray(pixels);
+  if (!tone) return cropVisible(out, width, height);
+  const match = new Uint8Array(width * height);
+  for (let i = 0; i < width * height; i++) {
+    const offset = i * 4;
+    if (out[offset + 3] < 16) {
+      match[i] = 1;
+      continue;
+    }
+    const distance = Math.hypot(out[offset] - tone.r, out[offset + 1] - tone.g, out[offset + 2] - tone.b);
+    if (distance <= 38) match[i] = 1;
+  }
+  let kept = 0;
+  for (let i = 0; i < match.length; i++) if (!match[i]) kept += 1;
+  if (kept < width * height * 0.04) return cropVisible(opaqueCopy(pixels), width, height);
+
+  const backdrop = new Uint8Array(width * height);
+  const stack: number[] = [];
+  const push = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return;
+    const index = y * width + x;
+    if (backdrop[index] || !match[index]) return;
+    backdrop[index] = 1;
+    stack.push(index);
+  };
+  for (let x = 0; x < width; x++) {
+    push(x, 0);
+    push(x, height - 1);
+  }
+  for (let y = 0; y < height; y++) {
+    push(0, y);
+    push(width - 1, y);
+  }
+  while (stack.length > 0) {
+    const index = stack.pop() as number;
+    const x = index % width;
+    const y = (index - x) / width;
+    push(x - 1, y);
+    push(x + 1, y);
+    push(x, y - 1);
+    push(x, y + 1);
+  }
+  let removed = 0;
+  for (let i = 0; i < backdrop.length; i++) {
+    if (!backdrop[i]) continue;
+    out[i * 4 + 3] = 0;
+    removed += 1;
+  }
+  if (removed < width * height * 0.02) return cropVisible(opaqueCopy(pixels), width, height);
+  return cropVisible(out, width, height);
+}
+
+function borderTone(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+): { r: number; g: number; b: number } | null {
+  const band = Math.max(1, Math.round(Math.min(width, height) * 0.06));
+  const rs: number[] = [];
+  const gs: number[] = [];
+  const bs: number[] = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (x >= band && x < width - band && y >= band && y < height - band) continue;
+      const offset = (y * width + x) * 4;
+      if (pixels[offset + 3] < 16) continue;
+      rs.push(pixels[offset]);
+      gs.push(pixels[offset + 1]);
+      bs.push(pixels[offset + 2]);
+    }
+  }
+  if (rs.length < 12) return null;
+  return { r: median(rs), g: median(gs), b: median(bs) };
+}
+
+function opaqueCopy(pixels: Uint8ClampedArray): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(pixels);
+  for (let i = 3; i < out.length; i += 4) if (out[i] < 16) out[i] = 255;
+  return out;
+}
+
+function cropVisible(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+): { width: number; height: number; data: Uint8ClampedArray } {
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (pixels[(y * width + x) * 4 + 3] < 16) continue;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < minX || maxY < minY) return { width, height, data: pixels };
+  const outW = maxX - minX + 1;
+  const outH = maxY - minY + 1;
+  if (outW === width && outH === height) return { width, height, data: pixels };
+  const data = new Uint8ClampedArray(outW * outH * 4);
+  for (let y = 0; y < outH; y++) {
+    const from = ((y + minY) * width + minX) * 4;
+    data.set(pixels.subarray(from, from + outW * 4), y * outW * 4);
+  }
+  return { width: outW, height: outH, data };
 }
 
 /** The inner sight edge is the brighter fillet. It belongs at the bottom of a strip. */
