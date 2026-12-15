@@ -13,7 +13,8 @@ import {
 } from './db';
 import { applyCorner, aspectMismatch, clampNumber, outsideSize } from './geometry';
 import { downloadName, formatCm, formatInches, formatPair } from './format';
-import { detectOpening, imageErrorMessage, imageFromBytes, imageFromFile, pixelsFromBlob } from './images';
+import { imageErrorMessage, imageFromBytes, imageFromFile, pixelsFromBlob, readFrameSample } from './images';
+import type { FrameSampleRead } from './images';
 import {
   ART_PRESETS,
   CUSTOM_MOUNT_ID,
@@ -36,6 +37,19 @@ import { suggestPairing } from './suggest';
 import { buildLibraryExport, parseLibraryExport } from './transfer';
 import type { AssetKind, DeskSettings, Quad, StoredAsset, StoredJob } from './types';
 
+type StudyMode = 'plain' | 'photo' | 'wrap' | 'unread';
+
+type FrameStudy = {
+  /** What the sample is: a corner wraps, a whole frame is fitted. */
+  auto: Exclude<StudyMode, 'plain'>;
+  /** The choice on screen. Fit-inside or wrap can override auto until the sample is chosen again. */
+  mode: Exclude<StudyMode, 'plain'>;
+  texture: ImageBitmap | null;
+  quad: Quad | null;
+  confidence: number;
+  arms: number;
+};
+
 const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left'] as const;
 
 export function App() {
@@ -54,6 +68,9 @@ export function App() {
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [studyTick, setStudyTick] = useState(0);
+  const [studyMode, setStudyMode] = useState<StudyMode>('plain');
+  const [studyFor, setStudyFor] = useState<string | null>(null);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const baseRef = useRef<HTMLCanvasElement>(null);
@@ -64,6 +81,9 @@ export function App() {
   const detectToken = useRef(0);
   const urls = useRef(new Map<string, string>());
   const bitmaps = useRef(new Map<string, ImageBitmap>());
+  const studies = useRef(new Map<string, FrameStudy>());
+  const deskRef = useRef(desk);
+  deskRef.current = desk;
   const pictureInput = useRef<HTMLInputElement>(null);
   const mouldingInput = useRef<HTMLInputElement>(null);
   const framePhotoInput = useRef<HTMLInputElement>(null);
@@ -101,9 +121,14 @@ export function App() {
       ? mountSwatch.color
       : sanitizeColor(desk.customMount, DEFAULT_SETTINGS.customMount);
 
-  const frameInches = framePhoto || desk.frameId === NO_FRAME_ID ? 0 : desk.frameWidthIn;
+  const uploadedFrame = framePhoto ?? moulding;
+  const photoMode = studyMode === 'photo' && studyFor === framePhoto?.id;
+  const wrapMode = studyMode === 'wrap' && studyFor === uploadedFrame?.id;
+  const frameInches =
+    desk.frameId === NO_FRAME_ID || photoMode || (studyMode === 'unread' && studyFor === uploadedFrame?.id)
+      ? 0
+      : desk.frameWidthIn;
   const outside = outsideSize(desk.artWidthIn, desk.artHeightIn, desk.mountWidthIn, frameInches);
-  const photoMode = Boolean(framePhoto);
   const mismatch = picture?.width && picture.height
     ? aspectMismatch(picture.width, picture.height, desk.artWidthIn, desk.artHeightIn)
     : false;
@@ -115,11 +140,14 @@ export function App() {
   useEffect(() => {
     const urlsNow = urls.current;
     const bitmapsNow = bitmaps.current;
+    const studiesNow = studies.current;
     return () => {
       for (const url of urlsNow.values()) URL.revokeObjectURL(url);
       urlsNow.clear();
       for (const bitmap of bitmapsNow.values()) bitmap.close();
       bitmapsNow.clear();
+      for (const study of studiesNow.values()) study.texture?.close();
+      studiesNow.clear();
     };
   }, []);
 
@@ -166,10 +194,12 @@ export function App() {
       if (!storageIsPersistent()) {
         setStatus('This browser will keep pictures only until you close the tab.');
       }
-      const photo =
+      const selected =
         (next.frameId === samplePhoto.id ? samplePhoto : null) ??
-        storedAssets.find((asset) => asset.id === next.frameId && asset.kind === 'frame-photo');
-      if (photo && !next.opening) void fitPhoto(photo, detectToken);
+        storedAssets.find(
+          (asset) => asset.id === next.frameId && (asset.kind === 'frame-photo' || asset.kind === 'moulding'),
+        );
+      if (selected) void studyFrame(selected);
     })();
     return () => {
       cancel = true;
@@ -191,6 +221,7 @@ export function App() {
     const canvas = baseRef.current;
     if (!canvas || stageSize.w < 20 || stageSize.h < 20) return;
     if (desk.pictureId === SAMPLE_PICTURE_ID && !sample) return;
+    if (uploadedFrame && !studies.current.has(uploadedFrame.id)) return;
     let cancel = false;
     void (async () => {
       try {
@@ -204,7 +235,7 @@ export function App() {
     return () => {
       cancel = true;
     };
-  }, [desk, warpQuad, stageSize, picture, framePhoto, moulding, frameStyle, mountAsset, sample, assets]);
+  }, [desk, warpQuad, stageSize, picture, framePhoto, moulding, frameStyle, mountAsset, sample, assets, studyTick, uploadedFrame]);
 
   useEffect(() => {
     if (!guideRef.current || !layout) return;
@@ -234,9 +265,16 @@ export function App() {
     dpr: number,
   ) {
     const art = picture ? await bitmapFor(picture) : null;
-    const mouldingImage = moulding ? await bitmapFor(moulding) : null;
-    const photo = framePhoto ? await bitmapFor(framePhoto) : null;
     const mountImage = mountAsset ? await bitmapFor(mountAsset) : null;
+    const study = uploadedFrame ? studies.current.get(uploadedFrame.id) : undefined;
+    const asPhoto = study?.mode === 'photo';
+    const photo = asPhoto && framePhoto ? await bitmapFor(framePhoto) : null;
+    const mouldingImage =
+      study?.mode === 'wrap' && study.texture
+        ? study.texture
+        : !uploadedFrame && moulding
+          ? await bitmapFor(moulding)
+          : null;
     return {
       canvas,
       cssWidth,
@@ -253,10 +291,10 @@ export function App() {
       linerColor: desk.linerColor,
       linerRevealIn: desk.linerRevealIn,
       frameWidthIn: desk.frameWidthIn,
-      frameStyle: photo ? null : frameStyle,
-      moulding: photo ? null : mouldingImage,
+      frameStyle: uploadedFrame ? null : frameStyle,
+      moulding: mouldingImage,
       framePhoto: photo,
-      opening: photo ? warpQuad : null,
+      opening: asPhoto ? warpQuad : null,
       glass: desk.glass,
     };
   }
@@ -271,28 +309,110 @@ export function App() {
     setWarpQuad(quad);
   }
 
-  async function fitPhoto(
-    asset: StoredAsset,
-    tokens: { current: number } = detectToken,
-  ) {
-    const token = ++tokens.current;
-    setBusy(true);
-    setStatus('Finding the opening in the frame photo…');
-    try {
-      const result = await detectOpening(asset.blob);
-      if (token !== detectToken.current) return;
-      setBoth(result.quad);
-      setConfidence(result.confidence);
+  function applyStudy(asset: StoredAsset, study: FrameStudy, bump: boolean) {
+    setStudyMode(study.mode);
+    setStudyFor(asset.id);
+    if (study.mode === 'photo') {
+      setBoth(study.quad ?? defaultOpening());
+      setConfidence(study.confidence);
       setStatus(
-        result.confidence >= 0.45
+        study.confidence >= 0.45
           ? 'Opening found. Drag a corner if it sits off the inner edge.'
           : 'Drag the four corners onto the inside edge of the frame.',
       );
+    } else if (study.mode === 'wrap') {
+      setBoth(null);
+      setConfidence(null);
+      const widen = bump && study.arms > 0 && deskRef.current.frameWidthIn < 1.5;
+      const face = widen ? 2 : deskRef.current.frameWidthIn;
+      if (widen) {
+        setDesk((current) => ({
+          ...current,
+          frameId: asset.id,
+          frameWidthIn: current.frameWidthIn < 1.5 ? 2 : current.frameWidthIn,
+        }));
+      }
+      const width = formatInches(face);
+      setStatus(
+        study.arms >= 2
+          ? `This is a corner sample, so the picture is framed with it. The frame face is ${width}.`
+          : `The picture is framed with this sample. The frame face is ${width}.`,
+      );
+    } else {
+      setBoth(null);
+      setConfidence(null);
+      setStatus('Could not see a frame in that photo. Use a plain wall behind the sample.');
+    }
+    setStudyTick((tick) => tick + 1);
+  }
+
+  function storeStudy(id: string, study: FrameStudy) {
+    const previous = studies.current.get(id);
+    if (previous?.texture && previous.texture !== study.texture) previous.texture.close();
+    studies.current.set(id, study);
+  }
+
+  function studyFromRead(read: FrameSampleRead, forced?: 'photo' | 'wrap'): FrameStudy {
+    const auto: FrameStudy['auto'] =
+      read.mode === 'opening'
+        ? 'photo'
+        : read.texture && (read.mode === 'corner' || read.mode === 'texture')
+          ? 'wrap'
+          : 'unread';
+    const mode: FrameStudy['mode'] =
+      forced === 'photo'
+        ? 'photo'
+        : forced === 'wrap'
+          ? read.texture
+            ? 'wrap'
+            : 'unread'
+          : auto;
+    if (auto === 'unread' && mode === 'unread') read.texture?.close();
+    return {
+      auto,
+      mode,
+      texture: mode === 'unread' && auto === 'unread' ? null : read.texture,
+      quad: read.quad ?? (mode === 'photo' ? defaultOpening() : null),
+      confidence: read.confidence,
+      arms: read.mode === 'texture' ? 0 : read.arms,
+    };
+  }
+
+  async function studyFrame(asset: StoredAsset, forced?: 'photo' | 'wrap') {
+    const token = ++detectToken.current;
+    const cached = studies.current.get(asset.id);
+    if (cached && !forced) {
+      const next = cached.mode === cached.auto ? cached : { ...cached, mode: cached.auto };
+      if (next !== cached) storeStudy(asset.id, next);
+      applyStudy(asset, next, false);
+      return;
+    }
+    if (cached?.texture && forced === 'wrap' && cached.auto !== 'unread') {
+      const next = { ...cached, mode: 'wrap' as const };
+      storeStudy(asset.id, next);
+      applyStudy(asset, next, true);
+      return;
+    }
+    if (cached?.quad && forced === 'photo') {
+      const next = { ...cached, mode: 'photo' as const };
+      storeStudy(asset.id, next);
+      applyStudy(asset, next, false);
+      return;
+    }
+    setBusy(true);
+    setStatus('Reading the frame sample…');
+    try {
+      const read = await readFrameSample(asset.blob);
+      if (token !== detectToken.current) {
+        read.texture?.close();
+        return;
+      }
+      const study = studyFromRead(read, forced);
+      storeStudy(asset.id, study);
+      applyStudy(asset, study, study.mode === 'wrap');
     } catch {
       if (token !== detectToken.current) return;
-      setBoth(defaultOpening());
-      setConfidence(0);
-      setStatus('Drag the four corners onto the inside edge of the frame.');
+      setStatus('Could not read that frame sample.');
     } finally {
       if (token === detectToken.current) setBusy(false);
     }
@@ -301,15 +421,20 @@ export function App() {
   function chooseFrame(id: string) {
     setPendingDelete(null);
     setReason('');
+    const asset = frames.find(
+      (item) => item.id === id && (item.kind === 'frame-photo' || item.kind === 'moulding'),
+    );
     patch({ frameId: id });
-    const photo = frames.find((item) => item.id === id && item.kind === 'frame-photo');
-    if (photo) {
-      void fitPhoto(photo);
+    if (asset) {
+      void studyFrame(asset);
       return;
     }
     detectToken.current += 1;
     setBoth(null);
     setConfidence(null);
+    setStudyMode('plain');
+    setStudyFor(null);
+    setStudyTick((tick) => tick + 1);
   }
 
   async function addFiles(kind: AssetKind, list: File[]) {
@@ -350,13 +475,10 @@ export function App() {
       const first = created[0];
       if (kind === 'picture') patch({ pictureId: first.id });
       if (kind === 'mount') patch({ mountId: first.id });
-      if (kind === 'moulding') chooseFrame(first.id);
-      if (kind === 'frame-photo') {
-        setAssets((current) => current);
+      if (kind === 'moulding' || kind === 'frame-photo') {
         patch({ frameId: first.id });
-        void fitPhoto(first);
-      }
-      if (skipped === 0) {
+        await studyFrame(first);
+      } else if (skipped === 0) {
         setStatus(added === 1 ? `Added ${first.name}.` : `Added ${added} photos.`);
       }
     }
@@ -379,6 +501,13 @@ export function App() {
     urls.current.delete(id);
     bitmaps.current.get(id)?.close();
     bitmaps.current.delete(id);
+    const study = studies.current.get(id);
+    study?.texture?.close();
+    studies.current.delete(id);
+    if (studyFor === id) {
+      setStudyMode('plain');
+      setStudyFor(null);
+    }
     setAssets((current) => current.filter((asset) => asset.id !== id));
     setDesk((current) => ({
       ...current,
@@ -402,21 +531,24 @@ export function App() {
         desk.artWidthIn,
         desk.artHeightIn,
       );
+      const keepFrame = Boolean(uploadedFrame);
       setDesk((current) => ({
         ...current,
-        frameId: photoMode ? current.frameId : suggestion.frameId,
+        frameId: keepFrame ? current.frameId : suggestion.frameId,
         mountId: suggestion.mountId,
         mountWidthIn: suggestion.mountWidthIn,
         linerOn: false,
       }));
-      if (!photoMode) {
+      if (!keepFrame) {
         detectToken.current += 1;
         setBoth(null);
         setConfidence(null);
+        setStudyMode('plain');
+        setStudyFor(null);
       }
       setReason(
-        photoMode
-          ? `${suggestion.mountName} mount at ${formatInches(suggestion.mountWidthIn)}. The frame photo stays. ${suggestion.reason}`
+        keepFrame
+          ? `${suggestion.mountName} mount at ${formatInches(suggestion.mountWidthIn)}. The frame sample stays. ${suggestion.reason}`
           : `${suggestion.frameName} frame, ${suggestion.mountName.toLowerCase()} mount at ${formatInches(suggestion.mountWidthIn)}. ${suggestion.reason}`,
       );
     } catch {
@@ -465,6 +597,15 @@ export function App() {
     setBoth(job.opening);
     setConfidence(null);
     setReason('');
+    const asset = frames.find(
+      (item) => item.id === next.frameId && (item.kind === 'frame-photo' || item.kind === 'moulding'),
+    );
+    if (asset) {
+      void studyFrame(asset);
+    } else {
+      setStudyMode('plain');
+      setStudyFor(null);
+    }
     setStatus(`Opened ${sanitizeLabel(job.jobName) || 'job'}.`);
   }
 
@@ -701,7 +842,7 @@ export function App() {
           <section>
             <h2>Frames</h2>
             <p className="hint">
-              A moulding is a close-up of the edge. A frame photo is the whole frame — the picture is fitted into the opening.
+              Photograph a corner of a frame and the picture is framed with that sample. Photograph a whole frame, straight on, and the picture is fitted into the opening.
             </p>
             <div className="button-row">
               <button type="button" className="primary" onClick={() => frameCameraInput.current?.click()}>
@@ -915,6 +1056,7 @@ export function App() {
                 <p className="outside-detail">
                   {formatPair(desk.artWidthIn, desk.artHeightIn)} picture · {formatInches(desk.mountWidthIn)} mount ·{' '}
                   {frameInches === 0 ? 'no frame' : `${formatInches(frameInches)} frame`}
+                  {wrapMode ? ' · framed with your sample' : ''}
                 </p>
               </div>
             )}
@@ -1064,7 +1206,11 @@ export function App() {
           {!photoMode && desk.frameId !== NO_FRAME_ID && (
             <section>
               <h2>Frame face</h2>
-              <p className="hint">The width of the moulding, in inches.</p>
+              <p className="hint">
+                {wrapMode
+                  ? 'The width of this sample, in inches. Each side is added to the outside size.'
+                  : 'The width of the moulding, in inches.'}
+              </p>
               <div className="chips">
                 {FRAME_WIDTHS.map((width) => (
                   <button
@@ -1090,6 +1236,16 @@ export function App() {
                   }
                 />
               </label>
+              {wrapMode && uploadedFrame && (
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={busy}
+                  onClick={() => void studyFrame(uploadedFrame, 'photo')}
+                >
+                  Fit inside the opening instead
+                </button>
+              )}
             </section>
           )}
 
@@ -1105,10 +1261,20 @@ export function App() {
                 type="button"
                 className="ghost"
                 disabled={busy || !framePhoto}
-                onClick={() => framePhoto && void fitPhoto(framePhoto)}
+                onClick={() => framePhoto && void studyFrame(framePhoto, 'photo')}
               >
                 Find the opening again
               </button>
+              {framePhoto && (
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={busy}
+                  onClick={() => void studyFrame(framePhoto, 'wrap')}
+                >
+                  Wrap this sample around the picture
+                </button>
+              )}
             </section>
           )}
 

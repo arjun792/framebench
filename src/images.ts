@@ -1,7 +1,18 @@
 import { MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, MAX_IMAGE_PIXELS } from './presets';
-import { sanitizeName, sniffImage } from './sanitize';
+import { classifyAndExtract } from './sampleFrame';
+import type { FrameColors } from './sampleFrame';
+import { sanitizeColor, sanitizeName, sniffImage } from './sanitize';
+import type { Quad } from './types';
 import type { DetectResult } from './vision';
 import { detectFrameOpening } from './vision';
+
+export type FrameSampleRead = {
+  mode: 'opening' | 'corner' | 'texture' | 'unreadable';
+  quad: Quad | null;
+  confidence: number;
+  arms: number;
+  texture: ImageBitmap | null;
+};
 
 export type DecodedImage = {
   blob: Blob;
@@ -75,6 +86,81 @@ function mimeFor(kind: 'jpeg' | 'png' | 'webp' | 'gif'): string {
   if (kind === 'webp') return 'image/webp';
   if (kind === 'gif') return 'image/gif';
   return 'image/jpeg';
+}
+
+export async function readFrameSample(blob: Blob): Promise<FrameSampleRead> {
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(16, Math.round(bitmap.width * scale));
+    const height = Math.max(16, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('unreadable');
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const pixels = ctx.getImageData(0, 0, width, height);
+    const read = classifyAndExtract(pixels.data, width, height);
+    if (read.mode === 'unreadable') {
+      return { mode: 'unreadable', quad: null, confidence: 0, arms: 0, texture: null };
+    }
+    if (read.mode === 'texture') {
+      const texture = await createImageBitmap(bitmap);
+      return { mode: 'texture', quad: read.quad, confidence: read.confidence, arms: 0, texture };
+    }
+    const texture = await textureFromRead(read.strip, read.colors);
+    return {
+      mode: read.mode,
+      quad: read.quad,
+      confidence: read.confidence,
+      arms: read.arms,
+      texture,
+    };
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function textureFromRead(
+  strip: { width: number; height: number; data: Uint8ClampedArray } | null,
+  colors: FrameColors | null,
+): Promise<ImageBitmap | null> {
+  if (strip && strip.width >= 8 && strip.height >= 8 && strip.data.length === strip.width * strip.height * 4) {
+    const canvas = document.createElement('canvas');
+    canvas.width = strip.width;
+    canvas.height = strip.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return colors ? createImageBitmap(paintFallback(colors)) : null;
+    const copy = new Uint8ClampedArray(strip.data.length);
+    copy.set(strip.data);
+    ctx.putImageData(new ImageData(copy, strip.width, strip.height), 0, 0);
+    return createImageBitmap(canvas);
+  }
+  if (!colors) return null;
+  return createImageBitmap(paintFallback(colors));
+}
+
+function paintFallback(colors: FrameColors): HTMLCanvasElement {
+  const face = sanitizeColor(colors.face, '#6d4328');
+  const edge = sanitizeColor(colors.edge, '#3a2416');
+  const highlight = sanitizeColor(colors.highlight, '#c4a15a');
+  const sight = sanitizeColor(colors.sight, '#24160e');
+  const canvas = document.createElement('canvas');
+  canvas.width = 180;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+  const gradient = ctx.createLinearGradient(0, 0, 0, 64);
+  gradient.addColorStop(0, edge);
+  gradient.addColorStop(0.16, highlight);
+  gradient.addColorStop(0.36, face);
+  gradient.addColorStop(0.74, face);
+  gradient.addColorStop(0.9, highlight);
+  gradient.addColorStop(1, sight);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 180, 64);
+  return canvas;
 }
 
 export async function detectOpening(blob: Blob): Promise<DetectResult> {

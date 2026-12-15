@@ -1,0 +1,249 @@
+import { describe, expect, it } from 'vitest';
+import { SAMPLE_OPENING, SAMPLE_OUTER } from './presets';
+import { classifyAndExtract } from './sampleFrame';
+import type { MouldingStrip } from './sampleFrame';
+import type { Quad } from './types';
+
+describe('frame sample', () => {
+  it('fits a picture into a whole frame instead of treating the opening as moulding', () => {
+    const opening: Quad = [
+      { x: 0.3, y: 0.28 },
+      { x: 0.72, y: 0.28 },
+      { x: 0.72, y: 0.74 },
+      { x: 0.3, y: 0.74 },
+    ];
+    const outer: Quad = [
+      { x: 0.1, y: 0.08 },
+      { x: 0.9, y: 0.08 },
+      { x: 0.9, y: 0.92 },
+      { x: 0.1, y: 0.92 },
+    ];
+    const image = paintScene(220, 160, outer, opening);
+    const result = classifyAndExtract(image.data, image.width, image.height);
+    expect(result.mode).toBe('opening');
+    expect(maxCornerError(result.quad ?? opening, opening)).toBeLessThan(0.08);
+  });
+
+  it('keeps a tilted whole frame as an opening', () => {
+    const image = paintScene(280, 200, SAMPLE_OUTER, SAMPLE_OPENING);
+    const result = classifyAndExtract(image.data, image.width, image.height);
+    expect(result.mode).toBe('opening');
+    expect(maxCornerError(result.quad ?? SAMPLE_OPENING, SAMPLE_OPENING)).toBeLessThan(0.1);
+  });
+
+  it('wraps a corner sample and puts the gold fillet on the inner edge', () => {
+    const image = paintCorner(240, 180);
+    const result = classifyAndExtract(image.data, image.width, image.height);
+    expect(result.mode).toBe('corner');
+    expect(result.arms).toBeGreaterThanOrEqual(1);
+    expect(result.strip).not.toBeNull();
+    const strip = result.strip as MouldingStrip;
+    const tone = mean(strip);
+    expect(tone.r).toBeGreaterThan(tone.g + 15);
+    expect(tone.r).toBeGreaterThan(80);
+    const top = goldBand(strip, 0, Math.floor(strip.height * 0.2));
+    const bottom = goldBand(strip, Math.ceil(strip.height * 0.8), strip.height);
+    expect(bottom).toBeGreaterThan(top + 15);
+    expect(result.colors?.face.startsWith('#')).toBe(true);
+  });
+
+  it('wraps a V-shaped corner sample the way a shop photographs moulding', () => {
+    const image = paintChevron(240, 200);
+    const result = classifyAndExtract(image.data, image.width, image.height);
+    expect(result.mode).toBe('corner');
+    expect(result.arms).toBe(2);
+    expect(result.strip).not.toBeNull();
+    const strip = result.strip as MouldingStrip;
+    const tone = mean(strip);
+    expect(tone.r).toBeGreaterThan(tone.b + 20);
+    const top = goldBand(strip, 0, Math.floor(strip.height * 0.22));
+    const bottom = goldBand(strip, Math.ceil(strip.height * 0.78), strip.height);
+    expect(bottom).toBeGreaterThan(top + 12);
+  });
+
+  it('wraps a diagonal corner instead of inventing an opening', () => {
+    const image = paintDiagonal(200, 200);
+    const result = classifyAndExtract(image.data, image.width, image.height);
+    expect(result.mode).toBe('corner');
+    expect(result.strip).not.toBeNull();
+    const tone = mean(result.strip as MouldingStrip);
+    expect(tone.r).toBeGreaterThan(80);
+    expect(Math.abs(tone.r - tone.g)).toBeGreaterThan(20);
+  });
+
+  it('uses a full-bleed close-up as moulding texture', () => {
+    const image = flat(80, 60, 140, 36, 28);
+    const result = classifyAndExtract(image.data, image.width, image.height);
+    expect(result.mode).toBe('texture');
+  });
+
+  it('does not invent a frame from a blank wall', () => {
+    const image = flat(80, 60, 188, 184, 176);
+    const result = classifyAndExtract(image.data, image.width, image.height);
+    expect(result.mode).toBe('unreadable');
+  });
+});
+
+function flat(width: number, height: number, r: number, g: number, b: number) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    data[i * 4] = r;
+    data[i * 4 + 1] = g;
+    data[i * 4 + 2] = b;
+    data[i * 4 + 3] = 255;
+  }
+  return { data, width, height };
+}
+
+function paintScene(width: number, height: number, outer: Quad, opening: Quad) {
+  const image = flat(width, height, 190, 186, 178);
+  fillQuad(image.data, width, height, outer, [70, 42, 28]);
+  fillQuad(image.data, width, height, opening, [236, 230, 220]);
+  return image;
+}
+
+function paintCorner(width: number, height: number) {
+  const image = flat(width, height, 214, 210, 202);
+  fillRect(image.data, width, 24, 108, 200, 156, [122, 28, 40]);
+  fillRect(image.data, width, 24, 108, 200, 118, [198, 156, 64]);
+  fillRect(image.data, width, 24, 28, 72, 156, [122, 28, 40]);
+  fillRect(image.data, width, 62, 28, 72, 156, [198, 156, 64]);
+  return image;
+}
+
+function paintChevron(width: number, height: number) {
+  const image = flat(width, height, 214, 210, 202);
+  fillArm(image.data, width, height, 118, 168, -2.4, 150, 34, [128, 24, 36], [204, 160, 62]);
+  fillArm(image.data, width, height, 118, 168, -0.75, 150, 34, [128, 24, 36], [204, 160, 62]);
+  return image;
+}
+
+function paintDiagonal(width: number, height: number) {
+  const image = flat(width, height, 206, 202, 194);
+  fillArm(image.data, width, height, 36, 150, -0.7, 150, 36, [150, 32, 36], [210, 168, 70]);
+  fillArm(image.data, width, height, 36, 150, -2.2, 130, 36, [150, 32, 36], [210, 168, 70]);
+  return image;
+}
+
+function fillRect(
+  data: Uint8ClampedArray,
+  width: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  color: [number, number, number],
+) {
+  const height = data.length / 4 / width;
+  const left = Math.max(0, x0);
+  const right = Math.min(width, x1);
+  const top = Math.max(0, y0);
+  const bottom = Math.min(height, y1);
+  for (let y = top; y < bottom; y++) {
+    for (let x = left; x < right; x++) {
+      const i = (y * width + x) * 4;
+      data[i] = color[0];
+      data[i + 1] = color[1];
+      data[i + 2] = color[2];
+    }
+  }
+}
+
+function fillArm(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  x0: number,
+  y0: number,
+  angle: number,
+  length: number,
+  thick: number,
+  body: [number, number, number],
+  gold: [number, number, number],
+) {
+  const dx = Math.cos(angle);
+  const dy = Math.sin(angle);
+  const px = -dy;
+  const py = dx;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const ox = x - x0;
+      const oy = y - y0;
+      const u = ox * dx + oy * dy;
+      const v = ox * px + oy * py;
+      if (u < 0 || u > length || Math.abs(v) > thick / 2) continue;
+      const color = v > thick / 2 - 7 ? gold : body;
+      const i = (y * width + x) * 4;
+      data[i] = color[0];
+      data[i + 1] = color[1];
+      data[i + 2] = color[2];
+    }
+  }
+}
+
+function fillQuad(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  quad: Quad,
+  color: [number, number, number],
+) {
+  const pts = quad.map((point) => ({ x: point.x * (width - 1), y: point.y * (height - 1) }));
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (!inside(x, y, pts)) continue;
+      const i = (y * width + x) * 4;
+      data[i] = color[0];
+      data[i + 1] = color[1];
+      data[i + 2] = color[2];
+    }
+  }
+}
+
+function inside(x: number, y: number, pts: { x: number; y: number }[]) {
+  let sign = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+    if (Math.abs(cross) < 1e-6) continue;
+    const next = Math.sign(cross);
+    if (sign === 0) sign = next;
+    else if (next !== sign) return false;
+  }
+  return true;
+}
+
+function maxCornerError(actual: Quad, expected: Quad) {
+  let max = 0;
+  for (let i = 0; i < 4; i++) {
+    max = Math.max(max, Math.abs(actual[i].x - expected[i].x), Math.abs(actual[i].y - expected[i].y));
+  }
+  return max;
+}
+
+function mean(strip: MouldingStrip) {
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  const count = strip.width * strip.height;
+  for (let i = 0; i < count; i++) {
+    r += strip.data[i * 4];
+    g += strip.data[i * 4 + 1];
+    b += strip.data[i * 4 + 2];
+  }
+  return { r: r / count, g: g / count, b: b / count };
+}
+
+function goldBand(strip: MouldingStrip, y0: number, y1: number) {
+  let total = 0;
+  let count = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = 0; x < strip.width; x++) {
+      const i = (y * strip.width + x) * 4;
+      total += strip.data[i] + strip.data[i + 1] - 2 * strip.data[i + 2];
+      count += 1;
+    }
+  }
+  return total / Math.max(1, count);
+}

@@ -4,7 +4,7 @@ Frame Desk is a bench tool for a framing shop. Add the customer’s picture, cho
 
 - **Pictures** are the prints a customer brings in.
 - **Mounts** are the border between the picture and the frame. Stock as many colours and textures as you like, and set the width (½″, 1″, 1½″, 2″, or any custom size).
-- **Frames** are either a moulding sample wrapped around the picture, or a straight-on photo of a whole frame. For a photo, the opening is found on this device and the picture is fitted inside. Drag the corners if the edge is off.
+- **Frames** are a moulding sample wrapped around the picture, or a straight-on photo of a whole frame. A corner or edge sample is wrapped around the picture on this device. A whole frame is fitted inside the opening. Drag the corners if that edge is off.
 - **Suggest a fit** picks a frame and mount from the picture’s colours. It runs in the browser.
 - The **outside size** is the picture plus the mount and the frame face, each added once per side. A liner sits inside the mount and does not change that size.
 
