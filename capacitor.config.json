@@ -1,0 +1,12 @@
+{
+  "appId": "com.framedesk.shop",
+  "appName": "Frame Desk",
+  "webDir": "out",
+  "android": {
+    "allowMixedContent": false
+  },
+  "server": {
+    "androidScheme": "https",
+    "hostname": "localhost"
+  }
+}
